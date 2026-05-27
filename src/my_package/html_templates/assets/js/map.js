@@ -1135,6 +1135,62 @@ markerData.forEach(marker => {
 updateNavTree();
 }
 
+function showImportedPoints(markerIds, attempt) {
+attempt = attempt || 0;
+const ids = (markerIds || []).filter(Boolean);
+if (ids.length === 0) {
+    return;
+}
+
+const importedMarkers = ids
+    .map(id => getMarkerById(id))
+    .filter(Boolean);
+
+if (importedMarkers.length < ids.length && attempt < 20) {
+    setTimeout(() => showImportedPoints(ids, attempt + 1), 150);
+    return;
+}
+
+if (importedMarkers.length === 0) {
+    return;
+}
+
+showAllMarkers();
+selectedMarkerIds = importedMarkers.map(marker => marker.id);
+updateNavTree();
+updateSelectedPointsList();
+
+const leafletMarkers = importedMarkers.map(marker => marker.marker);
+const group = L.featureGroup(leafletMarkers);
+if (leafletMarkers.length === 1) {
+    map.setView(leafletMarkers[0].getLatLng(), Math.max(map.getZoom(), 15));
+} else {
+    map.fitBounds(group.getBounds().pad(0.2), { maxZoom: 15 });
+}
+
+importedMarkers.forEach(marker => {
+    marker.marker.setRadius(10);
+    marker.marker.setStyle({
+        weight: 4,
+        color: '#f59e0b',
+        fillOpacity: 1
+    });
+});
+
+setTimeout(() => {
+    importedMarkers.forEach(marker => {
+        marker.marker.setRadius(6);
+        marker.marker.setStyle({
+            weight: 2,
+            color: '#ffffff',
+            fillOpacity: 1
+        });
+    });
+}, 4500);
+
+showPointInfo(importedMarkers[0]);
+}
+
 function hideSelectedMarkers() {
 selectedMarkerIds.forEach(id => {
     const markerInfo = getMarkerById(id);

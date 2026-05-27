@@ -32,6 +32,7 @@ from bridge import Bridge
 from config import BASE_DIR, RESOURCES_DIR
 from dialog import DialogWindow
 from download_thread import DownloadThread
+from measurement_import import is_supported_measurement_file
 from tile_manager import TileManager
 
 
@@ -157,6 +158,7 @@ class MapApp(QMainWindow):
         self.current_zoom = 12
         self.point_dialog_was_saved = False
         self.point_dialog_open = False
+        self.last_imported_point_ids = []
 
         self.setup_ui()
         self.setup_web_channel()
@@ -193,8 +195,10 @@ class MapApp(QMainWindow):
         toolbar_layout.setSpacing(5)
 
         point_tools_layout = QHBoxLayout()
+        exchange_tools_layout = QHBoxLayout()
         map_tools_layout = QHBoxLayout()
         point_tools_layout.setContentsMargins(0, 0, 0, 0)
+        exchange_tools_layout.setContentsMargins(0, 0, 0, 0)
         map_tools_layout.setContentsMargins(0, 0, 0, 0)
 
         self.btn_add_point = QPushButton("Добавить точку")
@@ -215,6 +219,16 @@ class MapApp(QMainWindow):
         self.btn_import_points.setToolTip(
             "Импорт ZIP/RAR-архива с файлами или обычного GDDF."
         )
+        self.btn_import_measurements = QPushButton("Импорт замеров")
+        self.btn_import_measurements.clicked.connect(self.import_measurement_files_dialog)
+        self.btn_import_measurements.setToolTip(
+            "Импорт файлов .gis, .las, .car как новых точек с вложениями."
+        )
+        self.btn_show_last_import = QPushButton("Показать импорт")
+        self.btn_show_last_import.clicked.connect(self.show_last_imported_points)
+        self.btn_show_last_import.setToolTip(
+            "Выделить и приблизить точки, добавленные последним импортом."
+        )
 
         self.btn_download_map = QPushButton("Скачать офлайн-карту")
         self.btn_download_map.clicked.connect(self.download_offline_map)
@@ -233,8 +247,12 @@ class MapApp(QMainWindow):
             self.btn_add_point_by_coords,
             self.btn_del_point,
             self.btn_edit_point,
+        ]
+        exchange_buttons = [
             self.btn_export_points,
             self.btn_import_points,
+            self.btn_import_measurements,
+            self.btn_show_last_import,
         ]
         map_buttons = [
             self.btn_download_map,
@@ -266,7 +284,7 @@ QPushButton:pressed {{
         danger_style = button_style("#dc2626", "#b91c1c")
         secondary_style = button_style("#f8fafc", "#eef2ff", "#1f2937", "#d8e0ea")
 
-        for btn in point_buttons + map_buttons:
+        for btn in point_buttons + exchange_buttons + map_buttons:
             btn.setMinimumHeight(35)
             btn.setMinimumWidth(150)
             btn.setCursor(Qt.PointingHandCursor)
@@ -285,8 +303,10 @@ QLabel {
     padding: 2px 0 0 2px;
 }
 """
-        point_label = QLabel("Точки, файлы и архивы")
+        point_label = QLabel("Точки")
         point_label.setStyleSheet(section_label_style)
+        exchange_label = QLabel("Импорт и экспорт")
+        exchange_label.setStyleSheet(section_label_style)
         map_label = QLabel("Офлайн-карта")
         map_label.setStyleSheet(section_label_style)
 
@@ -294,12 +314,18 @@ QLabel {
             point_tools_layout.addWidget(btn)
         point_tools_layout.addStretch()
 
+        for btn in exchange_buttons:
+            exchange_tools_layout.addWidget(btn)
+        exchange_tools_layout.addStretch()
+
         for btn in map_buttons:
             map_tools_layout.addWidget(btn)
         map_tools_layout.addStretch()
 
         toolbar_layout.addWidget(point_label)
         toolbar_layout.addLayout(point_tools_layout)
+        toolbar_layout.addWidget(exchange_label)
+        toolbar_layout.addLayout(exchange_tools_layout)
         toolbar_layout.addWidget(map_label)
         toolbar_layout.addLayout(map_tools_layout)
         layout.addWidget(toolbar)
@@ -403,21 +429,46 @@ QLabel {
         self.statusBar().showMessage(status_message)
 
     def import_points(self):
-        file_path, _ = QFileDialog.getOpenFileName(
+        file_paths, _ = QFileDialog.getOpenFileNames(
             self,
             "Импорт данных",
             str(Path.home()),
             (
-                "Архив или GDDF (*.zip *.rar *.gddf);;"
+                "Все поддерживаемые (*.zip *.rar *.gddf *.gis *.las *.car);;"
+                "Файлы замеров (*.gis *.las *.car);;"
                 "Архив с точками и файлами (*.zip *.rar);;"
                 "Geo Drilling Data Format (*.gddf);;"
                 "Все файлы (*)"
             ),
         )
 
-        if not file_path:
+        if not file_paths:
             return
 
+        measurement_paths = [
+            path for path in file_paths if is_supported_measurement_file(path)
+        ]
+        if measurement_paths:
+            if len(measurement_paths) != len(file_paths):
+                QMessageBox.warning(
+                    self,
+                    "Импорт данных",
+                    "Выберите либо один архив/GDDF, либо один или несколько файлов замеров.",
+                )
+                return
+
+            self._import_measurement_files(measurement_paths)
+            return
+
+        if len(file_paths) > 1:
+            QMessageBox.warning(
+                self,
+                "Импорт данных",
+                "Для GDDF/ZIP/RAR выберите один файл. Несколько файлов поддержаны для замеров.",
+            )
+            return
+
+        file_path = file_paths[0]
         try:
             result = self.data_manager.import_points(file_path)
         except ValueError as exc:
@@ -434,14 +485,7 @@ QLabel {
         self.points = self.data_manager.current_data
         imported_points = result.get("points", [])
         if imported_points:
-            points_json = json.dumps(imported_points, ensure_ascii=False)
-            self.map_view.page().runJavaScript(
-                f"""
-                if (typeof enqueueMarkers === 'function') {{
-                    enqueueMarkers({points_json});
-                }}
-                """
-            )
+            self._add_imported_points_to_map(imported_points)
 
         imported = result.get("imported", 0)
         skipped = result.get("skipped", 0)
@@ -462,6 +506,128 @@ QLabel {
         QMessageBox.information(self, "Импорт данных", message)
         self.statusBar().showMessage(
             f"Импортировано {imported} точек и {files_imported} файлов, пропущено {skipped}"
+        )
+
+    def import_measurement_files_dialog(self):
+        file_paths, _ = QFileDialog.getOpenFileNames(
+            self,
+            "Импорт файлов замеров",
+            str(Path.home()),
+            "Файлы замеров (*.gis *.las *.car);;Все файлы (*)",
+        )
+
+        if file_paths:
+            self._import_measurement_files(file_paths)
+
+    def _import_measurement_files(
+        self,
+        file_paths,
+        fallback_coordinates=None,
+        accumulated_points=None,
+    ):
+        try:
+            result = self.data_manager.import_measurement_files(
+                file_paths,
+                fallback_coordinates=fallback_coordinates,
+            )
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Импорт файлов замеров",
+                f"Не удалось импортировать файлы замеров:\n{exc}",
+            )
+            return
+
+        imported_points = list(accumulated_points or []) + result.get("points", [])
+        unresolved_files = result.get("unresolved_files", [])
+
+        if unresolved_files and fallback_coordinates is None:
+            center = self._current_map_center()
+            unresolved_names = "\n".join(Path(path).name for path in unresolved_files[:8])
+            if len(unresolved_files) > 8:
+                unresolved_names += f"\n...и еще {len(unresolved_files) - 8}"
+
+            answer = QMessageBox.question(
+                self,
+                "Координаты не найдены",
+                (
+                    "Для части файлов не удалось определить район или координаты:\n\n"
+                    f"{unresolved_names}\n\n"
+                    "Поместить эти точки в центр текущей карты?"
+                ),
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if answer == QMessageBox.Yes:
+                self._import_measurement_files(
+                    unresolved_files,
+                    fallback_coordinates=center,
+                    accumulated_points=imported_points,
+                )
+                return
+
+        self.points = self.data_manager.current_data
+        if imported_points:
+            self._add_imported_points_to_map(imported_points)
+
+        invalid_files = result.get("invalid_files", [])
+        message = (
+            f"Обработано файлов: {result.get('total', 0)}\n"
+            f"Создано точек: {len(imported_points)}\n"
+            f"Прикреплено файлов: {len(imported_points)}"
+        )
+        if unresolved_files:
+            message += f"\nБез координат: {len(unresolved_files)}"
+        if invalid_files:
+            message += f"\nОшибок чтения: {len(invalid_files)}"
+
+        QMessageBox.information(self, "Импорт файлов замеров", message)
+        self.statusBar().showMessage(
+            f"Импорт замеров: создано {len(imported_points)} точек"
+        )
+
+    def _add_imported_points_to_map(self, imported_points):
+        points_json = json.dumps(imported_points, ensure_ascii=False)
+        ids = [point.get("id") for point in imported_points if point.get("id")]
+        ids_json = json.dumps(ids, ensure_ascii=False)
+        self.last_imported_point_ids = ids
+        self.map_view.page().runJavaScript(
+            f"""
+            if (typeof enqueueMarkers === 'function') {{
+                enqueueMarkers({points_json});
+            }}
+            if (typeof showImportedPoints === 'function') {{
+                showImportedPoints({ids_json});
+            }}
+            """
+        )
+
+    def _current_map_center(self):
+        if self.current_bounds:
+            north = float(self.current_bounds.get("north", 59.93))
+            south = float(self.current_bounds.get("south", 59.93))
+            east = float(self.current_bounds.get("east", 30.34))
+            west = float(self.current_bounds.get("west", 30.34))
+            return (north + south) / 2, (east + west) / 2
+
+        return 59.93, 30.34
+
+    def show_last_imported_points(self):
+        if not self.last_imported_point_ids:
+            QMessageBox.information(
+                self,
+                "Показать импорт",
+                "В текущем сеансе еще нет импортированных точек.",
+            )
+            return
+
+        ids_json = json.dumps(self.last_imported_point_ids, ensure_ascii=False)
+        self.map_view.page().runJavaScript(
+            f"""
+            if (typeof showImportedPoints === 'function') {{
+                showImportedPoints({ids_json});
+            }}
+            """
         )
 
     def setup_web_channel(self):

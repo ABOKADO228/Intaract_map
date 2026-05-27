@@ -25,17 +25,17 @@
 
 3. Python unit-тесты:
    - `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`
-   - Результат: `Ran 8 tests ... OK`.
-   - Проверено: экспорт/импорт `.gddf`, ZIP-архив с точками и файлами, пропуск дубликатов при повторном импорте архива, защита ZIP от небезопасных путей, безопасное переименование вложений при конфликте имен, добавление/изменение/удаление точки, нормализация некорректных цветов, чтение закэшированного офлайн-тайла без сетевого запроса.
+   - Результат: `Ran 11 tests ... OK`.
+   - Проверено: экспорт/импорт `.gddf`, ZIP-архив с точками и файлами, пропуск дубликатов при повторном импорте архива, защита ZIP от небезопасных путей, безопасное переименование вложений при конфликте имен, импорт `.car/.las/.gis` как точек с вложениями, fallback в центр карты для файлов без места, добавление/изменение/удаление точки, нормализация некорректных цветов, чтение закэшированного офлайн-тайла без сетевого запроса.
 
 4. Python-синтаксис затронутых модулей:
-   - `.\.venv\Scripts\python.exe -B -m py_compile src\my_package\map_app.py src\my_package\bridge.py src\my_package\data_manager.py src\my_package\gddf.py src\my_package\gddf_archive.py src\my_package\point_utils.py src\my_package\config.py src\my_package\tile_manager.py src\my_package\build_exe.py`
+   - `.\.venv\Scripts\python.exe -B -m py_compile src\my_package\map_app.py src\my_package\bridge.py src\my_package\data_manager.py src\my_package\gddf.py src\my_package\gddf_archive.py src\my_package\measurement_import.py src\my_package\point_utils.py src\my_package\config.py src\my_package\tile_manager.py src\my_package\build_exe.py`
    - Результат: ошибок нет.
 
 5. Сборка отдельного `exe`:
    - `.\.venv\Scripts\python.exe -B src\my_package\build_exe.py`
    - Результат: сборка успешна, создан `output\Карта скважин.exe`.
-   - Размер файла: `295854686` байт.
+   - Размер файла: `295871733` байт.
 
 6. Smoke-запуск собранного приложения:
    - Запущен `output\Карта скважин.exe`, приложение стартовало и не завершилось с ошибкой в течение проверки.
@@ -46,6 +46,11 @@
    - Создан временный RAR с одной точкой и вложением через `C:\Program Files\WinRAR\Rar.exe`.
    - Архив импортирован обратно через доступный `7z.exe`.
    - Результат: `rar archive smoke ok`, точка и файл восстановлены корректно.
+
+8. Smoke-проверка файлов замеров из `Downloads`:
+   - Во временную базу импортированы переданные образцы `.car/.las/.gis`.
+   - `.car` распознаны как `Васкелово`, `.las` как `Юкки Тенистая`.
+   - Для двух `.gis` место в файле не найдено; fallback в центр карты успешно создал точки и прикрепил файлы.
 
 ## Примечания
 

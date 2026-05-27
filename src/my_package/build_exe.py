@@ -142,6 +142,7 @@ HIDDEN_IMPORTS: list[str] = [
     "data_manager",
     "gddf",
     "gddf_archive",
+    "measurement_import",
     "point_utils",
     "map_app",
     "download_thread",

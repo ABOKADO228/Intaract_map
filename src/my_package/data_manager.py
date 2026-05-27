@@ -9,6 +9,13 @@ from typing import Dict, List, Optional
 from config import DATA_DIR
 from gddf_archive import export_points_archive, is_archive_path, open_archive_payload
 from gddf import prepare_import_point, read_gddf_points, write_gddf_file
+from measurement_import import (
+    GeocodeResult,
+    is_supported_measurement_file,
+    geocode_location,
+    parse_measurement_file,
+    resolve_measurement_coordinates,
+)
 from point_utils import (
     clean_file_list,
     normalize_color,
@@ -337,6 +344,96 @@ class DataManager:
             return self._import_raw_points(payload.raw_points, payload.files_root)
         finally:
             payload.cleanup()
+
+    def import_measurement_files(
+        self,
+        file_paths: List[str],
+        geocoder=None,
+        fallback_coordinates: Optional[tuple[float, float]] = None,
+    ) -> dict:
+        imported_points: List[dict] = []
+        unresolved_files: List[str] = []
+        invalid_files: List[dict] = []
+        files_imported = 0
+
+        if geocoder is None:
+            cache_path = self.data_path / "geocode_cache.json"
+
+            def geocoder(query: str) -> Optional[GeocodeResult]:
+                return geocode_location(query, cache_path=cache_path)
+
+        for raw_path in file_paths:
+            source_path = Path(raw_path)
+            if not is_supported_measurement_file(source_path):
+                invalid_files.append(
+                    {"file": str(source_path), "error": "Неподдерживаемый формат"}
+                )
+                continue
+
+            try:
+                info = parse_measurement_file(source_path)
+                info = resolve_measurement_coordinates(
+                    info,
+                    geocoder=geocoder,
+                    fallback_coordinates=fallback_coordinates,
+                )
+            except Exception as exc:
+                invalid_files.append({"file": str(source_path), "error": str(exc)})
+                continue
+
+            if info.lat is None or info.lng is None:
+                unresolved_files.append(str(source_path))
+                continue
+
+            local_name = self._copy_imported_attachment(source_path)
+            point_data = {
+                "lat": info.lat,
+                "lng": info.lng,
+                "name": info.point_name,
+                "deep": "",
+                "filters": "",
+                "debit": "",
+                "comments": self._measurement_import_comment(info),
+                "color": "#2ed573",
+                "fileNames": [local_name],
+                "fileName": local_name,
+            }
+            point_id = self.add_point(point_data)
+            point_data["id"] = point_id
+            imported_points.append(point_data)
+            files_imported += 1
+
+        return {
+            "total": len(file_paths),
+            "imported": len(imported_points),
+            "skipped": 0,
+            "invalid": len(invalid_files),
+            "files_imported": files_imported,
+            "missing_files": 0,
+            "points": imported_points,
+            "unresolved": len(unresolved_files),
+            "unresolved_files": unresolved_files,
+            "invalid_files": invalid_files,
+        }
+
+    def _copy_imported_attachment(self, source_path: Path) -> str:
+        local_name = self._available_attachment_name(source_path.name)
+        shutil.copy2(source_path, self.file_dir / local_name)
+        return local_name
+
+    @staticmethod
+    def _measurement_import_comment(info) -> str:
+        lines = [
+            f"Импортирован файл формата {info.file_format}.",
+            f"Исходный файл: {info.file_path.name}",
+        ]
+        if info.district:
+            lines.append(f"Район/место: {info.district}")
+        if info.coordinate_source:
+            lines.append(f"Источник координат: {info.coordinate_source}")
+        if info.encoding:
+            lines.append(f"Кодировка файла: {info.encoding}")
+        return "\n".join(lines)
 
     def _import_raw_points(
         self,
