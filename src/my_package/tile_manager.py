@@ -1,4 +1,3 @@
-import os
 import sqlite3
 import requests
 from pathlib import Path
@@ -29,14 +28,20 @@ class TileManager:
         self._cache_lock = threading.Lock()
         self._popular_tiles = set()
         self._max_memory_cache = 1000
+        self._has_access_columns = False
 
         self.init_database()
         self.load_offline_tilesets()
         self.preload_popular_tiles()
 
+    def _connect(self):
+        conn = sqlite3.connect(self.tiles_db)
+        conn.execute("PRAGMA busy_timeout = 5000")
+        return conn
+
     def init_database(self):
         """Инициализирует базу данных для хранения информации о тайлах"""
-        conn = sqlite3.connect(self.tiles_db)
+        conn = self._connect()
         cursor = conn.cursor()
 
         cursor.execute('''
@@ -75,6 +80,10 @@ class TileManager:
             except sqlite3.OperationalError as e:
                 print(f"Ошибка добавления столбца last_access: {e}")
 
+        cursor.execute("PRAGMA table_info(tiles)")
+        columns = [column[1] for column in cursor.fetchall()]
+        self._has_access_columns = 'access_count' in columns and 'last_access' in columns
+
         try:
             cursor.execute('''
                 CREATE INDEX IF NOT EXISTS idx_tiles_access_count 
@@ -89,7 +98,7 @@ class TileManager:
     def load_offline_tilesets(self):
         """Загружает информацию о доступных офлайн тайлсетах"""
         self.offline_tilesets = {}
-        conn = sqlite3.connect(self.tiles_db)
+        conn = self._connect()
         cursor = conn.cursor()
 
         try:
@@ -118,31 +127,30 @@ class TileManager:
 
     def preload_popular_tiles(self):
         """Предзагружает популярные тайлы в память"""
+        if not self._has_access_columns:
+            return
+
         try:
-            conn = sqlite3.connect(self.tiles_db)
+            conn = self._connect()
             cursor = conn.cursor()
 
-            cursor.execute("PRAGMA table_info(tiles)")
-            columns = [column[1] for column in cursor.fetchall()]
+            cursor.execute('''
+                SELECT url, filename FROM tiles
+                WHERE access_count > 0
+                ORDER BY access_count DESC
+                LIMIT ?
+            ''', (self._max_memory_cache // 2,))
 
-            if 'access_count' in columns:
-                cursor.execute('''
-                    SELECT url, filename FROM tiles 
-                    WHERE access_count > 0 
-                    ORDER BY access_count DESC 
-                    LIMIT ?
-                ''', (self._max_memory_cache // 2,))
-
-                for url, filename in cursor.fetchall():
-                    filepath = self.tiles_dir / filename
-                    if filepath.exists():
-                        try:
-                            with open(filepath, 'rb') as f:
-                                with self._cache_lock:
-                                    self._tile_cache[url] = f.read()
-                                    self._popular_tiles.add(url)
-                        except Exception as e:
-                            print(f"Ошибка предзагрузки тайла {filename}: {e}")
+            for url, filename in cursor.fetchall():
+                filepath = self.tiles_dir / filename
+                if filepath.exists():
+                    try:
+                        with open(filepath, 'rb') as f:
+                            with self._cache_lock:
+                                self._tile_cache[url] = f.read()
+                                self._popular_tiles.add(url)
+                    except Exception as e:
+                        print(f"Ошибка предзагрузки тайла {filename}: {e}")
 
             conn.close()
             print(f"Предзагружено {len(self._tile_cache)} популярных тайлов в память")
@@ -155,21 +163,18 @@ class TileManager:
 
     def update_access_count(self, url):
         """Обновляет счетчик обращений к тайлу"""
+        if not self._has_access_columns:
+            return
+
         try:
-            conn = sqlite3.connect(self.tiles_db)
+            conn = self._connect()
             cursor = conn.cursor()
 
-            cursor.execute("PRAGMA table_info(tiles)")
-            columns = [column[1] for column in cursor.fetchall()]
-
-            if 'access_count' in columns and 'last_access' in columns:
-                cursor.execute('''
-                    UPDATE tiles 
-                    SET access_count = access_count + 1, last_access = ?
-                    WHERE url = ?
-                ''', (self.get_current_timestamp(), url))
-            else:
-                print("Столбцы access_count или last_access не существуют")
+            cursor.execute('''
+                UPDATE tiles
+                SET access_count = access_count + 1, last_access = ?
+                WHERE url = ?
+            ''', (self.get_current_timestamp(), url))
 
             conn.commit()
             conn.close()
@@ -199,13 +204,10 @@ class TileManager:
                 with open(filepath, 'wb') as f:
                     f.write(response.content)
 
-                conn = sqlite3.connect(self.tiles_db)
+                conn = self._connect()
                 cursor = conn.cursor()
 
-                cursor.execute("PRAGMA table_info(tiles)")
-                columns = [column[1] for column in cursor.fetchall()]
-
-                if 'access_count' in columns and 'last_access' in columns:
+                if self._has_access_columns:
                     cursor.execute(
                         "INSERT OR REPLACE INTO tiles (url, filename, added_date, access_count, last_access) VALUES (?, ?, ?, 0, ?)",
                         (url, filename, self.get_current_timestamp(), self.get_current_timestamp())
@@ -227,19 +229,23 @@ class TileManager:
 
     def download_tile_batch(self, urls):
         """Скачивает несколько тайлов параллельно"""
+        # Один запрос к SQLite на батч вместо отдельной проверки для каждого URL.
+        cached_urls = self._get_cached_urls(urls)
+        urls_to_download = [url for url in urls if url not in cached_urls]
 
         def download_single(url):
             try:
-                if not self.is_tile_cached(url):
-                    return self.download_tile(url), url
-                return True, url
+                return self.download_tile(url), url
             except Exception as e:
                 print(f"Ошибка при пакетной загрузке {url}: {e}")
                 return False, url
 
-        successful = 0
+        successful = len(cached_urls)
+        if not urls_to_download:
+            return successful
+
         with ThreadPoolExecutor(max_workers=5) as executor:
-            future_to_url = {executor.submit(download_single, url): url for url in urls}
+            future_to_url = {executor.submit(download_single, url): url for url in urls_to_download}
             for future in as_completed(future_to_url):
                 result, url = future.result()
                 if result:
@@ -253,11 +259,12 @@ class TileManager:
             if url in self._tile_cache:
                 return self._tile_cache[url]
 
-        conn = sqlite3.connect(self.tiles_db)
+        conn = self._connect()
         cursor = conn.cursor()
 
         cursor.execute("SELECT filename FROM tiles WHERE url = ?", (url,))
         result = cursor.fetchone()
+        conn.close()
 
         if result:
             filename = result[0]
@@ -273,12 +280,10 @@ class TileManager:
                             if len(self._tile_cache) < self._max_memory_cache:
                                 self._tile_cache[url] = tile_data
 
-                        conn.close()
                         return tile_data
                 except Exception as e:
                     print(f"Ошибка чтения файла тайла {filepath}: {e}")
 
-        conn.close()
         return None
 
     def get_tile_data_url(self, url):
@@ -296,16 +301,31 @@ class TileManager:
 
     def is_tile_cached(self, url):
         """Проверяет, есть ли тайл в кэше"""
-        with self._cache_lock:
-            if url in self._tile_cache:
-                return True
+        return bool(self._get_cached_urls([url]))
 
-        conn = sqlite3.connect(self.tiles_db)
+    def _get_cached_urls(self, urls):
+        """Пакетно проверяет наличие тайлов в памяти или SQLite."""
+        if not urls:
+            return set()
+
+        with self._cache_lock:
+            cached_urls = {url for url in urls if url in self._tile_cache}
+
+        remaining_urls = [url for url in urls if url not in cached_urls]
+        if not remaining_urls:
+            return cached_urls
+
+        conn = self._connect()
         cursor = conn.cursor()
-        cursor.execute("SELECT 1 FROM tiles WHERE url = ?", (url,))
-        result = cursor.fetchone() is not None
+
+        for offset in range(0, len(remaining_urls), 900):
+            chunk = remaining_urls[offset:offset + 900]
+            placeholders = ",".join("?" for _ in chunk)
+            cursor.execute(f"SELECT url FROM tiles WHERE url IN ({placeholders})", chunk)
+            cached_urls.update(row[0] for row in cursor.fetchall())
+
         conn.close()
-        return result
+        return cached_urls
 
     def download_area(self, bounds, zoom_levels, name, progress_callback=None, thread=None):
         """Скачивает тайлы CartoDB Voyager для указанной области"""
@@ -342,10 +362,8 @@ class TileManager:
             if progress_callback:
                 progress_callback.emit(i + len(batch_urls), total_tiles)
 
-            time.sleep(0.1)
-
         if tiles_downloaded > 0:
-            conn = sqlite3.connect(self.tiles_db)
+            conn = self._connect()
             cursor = conn.cursor()
             cursor.execute(
                 "INSERT OR REPLACE INTO tilesets (name, bounds, min_zoom, max_zoom, created_date) VALUES (?, ?, ?, ?, ?)",
@@ -391,7 +409,7 @@ class TileManager:
 
     def get_stats(self):
         """Возвращает статистику по кэшированным тайлам"""
-        conn = sqlite3.connect(self.tiles_db)
+        conn = self._connect()
         cursor = conn.cursor()
 
         cursor.execute("SELECT COUNT(*) FROM tiles")
@@ -404,11 +422,8 @@ class TileManager:
         for file_path in self.tiles_dir.glob("*.png"):
             total_size += file_path.stat().st_size
 
-        cursor.execute("PRAGMA table_info(tiles)")
-        columns = [column[1] for column in cursor.fetchall()]
-
         popular_tiles = []
-        if 'access_count' in columns:
+        if self._has_access_columns:
             cursor.execute('''
                 SELECT url, access_count FROM tiles 
                 WHERE access_count > 0 
@@ -434,7 +449,7 @@ class TileManager:
             self._tile_cache.clear()
             self._popular_tiles.clear()
 
-        conn = sqlite3.connect(self.tiles_db)
+        conn = self._connect()
         cursor = conn.cursor()
 
         cursor.execute("DELETE FROM tiles")
@@ -475,7 +490,7 @@ class TileManager:
         zoom_levels = range(tileset['min_zoom'], tileset['max_zoom'] + 1)
         urls = self._generate_urls_for_area(tileset['bounds'], zoom_levels)
 
-        conn = sqlite3.connect(self.tiles_db)
+        conn = self._connect()
         cursor = conn.cursor()
 
         removed_tiles = 0

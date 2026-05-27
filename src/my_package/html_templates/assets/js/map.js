@@ -1,6 +1,6 @@
 // Функция для экранирования HTML (защита от XSS)
 function escapeHtml(unsafe) {
-    return unsafe
+    return String(unsafe || '')
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
@@ -12,6 +12,7 @@ function escapeHtml(unsafe) {
 var map = L.map('map', {minZoom: 0, maxZoom: 18, preferCanvas: true}).setView([59.93, 30.34], 12);
 var markerRenderer = L.canvas({ padding: 0.5, tolerance: 2 });
 var markers = L.featureGroup().addTo(map);
+var markerLabels = L.layerGroup().addTo(map);
 var selectedMarkerIds = [];
 var markerData = [];
 const markerIndex = new Map();
@@ -20,7 +21,17 @@ let navTreeScheduled = false;
 let selectedListScheduled = false;
 let markerQueueHandle = null;
 const markerQueue = [];
+let markerQueueOffset = 0;
 const MARKER_BATCH_SIZE = 400;
+const POINT_LABEL_MIN_ZOOM = 15;
+const DEFAULT_MARKER_COLOR = '#4361ee';
+
+function normalizeMarkerColor(color) {
+    const normalized = String(color || '').trim();
+    return /^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$/.test(normalized)
+        ? normalized
+        : DEFAULT_MARKER_COLOR;
+}
 
 function getMarkerById(id) {
     return markerIndex.get(id) || markerData.find(function(marker) { return marker.id === id; });
@@ -30,12 +41,68 @@ function getSelectedMarkerIds() {
     return selectedMarkerIds.slice();
 }
 
+function shouldShowPointLabels() {
+    return map.getZoom() >= POINT_LABEL_MIN_ZOOM;
+}
+
+function createPointLabel(markerInfo) {
+    if (!markerInfo || !markerInfo.name) {
+        return null;
+    }
+
+    return L.marker([markerInfo.lat, markerInfo.lng], {
+        icon: L.divIcon({
+            className: 'point-name-label-icon',
+            html: `<span class="point-name-label-text">${escapeHtml(String(markerInfo.name))}</span>`,
+            iconSize: [0, 0],
+            iconAnchor: [-10, 6]
+        }),
+        interactive: false,
+        keyboard: false,
+        zIndexOffset: 1000
+    });
+}
+
+function updatePointLabelVisibility(markerInfo) {
+    if (!markerInfo || !markerInfo.labelMarker) {
+        return;
+    }
+
+    const visible = markerInfo.visible && shouldShowPointLabels();
+    const labelIsVisible = markerLabels.hasLayer(markerInfo.labelMarker);
+
+    if (visible && !labelIsVisible) {
+        markerLabels.addLayer(markerInfo.labelMarker);
+    } else if (!visible && labelIsVisible) {
+        markerLabels.removeLayer(markerInfo.labelMarker);
+    }
+}
+
+function refreshPointLabel(markerInfo) {
+    if (!markerInfo) {
+        return;
+    }
+
+    if (markerInfo.labelMarker) {
+        markerLabels.removeLayer(markerInfo.labelMarker);
+        markerInfo.labelMarker = null;
+    }
+
+    markerInfo.labelMarker = createPointLabel(markerInfo);
+    updatePointLabelVisibility(markerInfo);
+}
+
+function updateAllPointLabels() {
+    markerData.forEach(updatePointLabelVisibility);
+}
+
 var bridge = null;
 var mapInitialized = false;
 var colorChangeQueue = [];
 var colorChangeTimer = null;
 var currentLayer = null;
 var currentMode = null;
+var addPointClickEnabled = false;
 var connectivityState = {
     isOnline: false,
     lastChecked: 0
@@ -203,6 +270,7 @@ updateMapBounds();
 
 map.on('zoomend', function() {
 updateMapBounds();
+updateAllPointLabels();
 });
 
 function updateMapBounds() {
@@ -456,8 +524,9 @@ function processMarkerQueue(deadline) {
     let processed = 0;
     let shouldYield = false;
 
-    while (markerQueue.length && !shouldYield) {
-        const point = markerQueue.shift();
+    // Индекс вместо shift(): при тысячах точек это сохраняет очередь линейной.
+    while (markerQueueOffset < markerQueue.length && !shouldYield) {
+        const point = markerQueue[markerQueueOffset++];
         addMarker(
             point.lat,
             point.lng,
@@ -482,9 +551,11 @@ function processMarkerQueue(deadline) {
         }
     }
 
-    if (markerQueue.length) {
+    if (markerQueueOffset < markerQueue.length) {
         scheduleMarkerQueue();
     } else {
+        markerQueue.length = 0;
+        markerQueueOffset = 0;
         updateNavTree();
         updateSelectedPointsList();
     }
@@ -500,7 +571,11 @@ if (typeof initialMarkerData !== 'undefined' && initialMarkerData.length > 0) {
 
 // Добавление маркера
 function addMarker(lat, lng, name, id, deep, filters, debit, comments, color, fileName, fileNames, skipUiUpdate) {
-if (!color) color = '#4361ee';
+color = normalizeMarkerColor(color);
+if (id && markerIndex.has(id)) {
+    updateMarkerData({ id, lat, lng, name, deep, filters, debit, comments, color, fileName, fileNames });
+    return getMarkerById(id).marker;
+}
 
 var marker = L.circleMarker([lat, lng], {
     radius: 6,
@@ -516,7 +591,7 @@ markers.addLayer(marker);
 if (name) {
     // Добавляем количество файлов в popup
     var fileCount = fileNames ? fileNames.length : (fileName ? 1 : 0);
-    var popupContent = `<strong>${name}</strong>`;
+    var popupContent = `<strong>${escapeHtml(String(name))}</strong>`;
     if (fileCount > 0) {
         popupContent += `<br><small>Файлов: ${fileCount}</small>`;
     }
@@ -525,7 +600,7 @@ if (name) {
 
 const tooltipParts = [];
 if (name) {
-    tooltipParts.push(`<strong>${escapeHtml(name)}</strong>`);
+    tooltipParts.push(`<strong>${escapeHtml(String(name))}</strong>`);
 }
 if (deep !== undefined && deep !== null && deep !== '') {
     tooltipParts.push(`Глубина: ${escapeHtml(String(deep))}`);
@@ -552,11 +627,13 @@ var markerInfo = {
     color: color,
     fileName: fileName || null,
     fileNames: fileNames || [],
+    labelMarker: null,
     visible: true
 };
 
 markerData.push(markerInfo);
-    markerIndex.set(id, markerInfo);
+markerIndex.set(id, markerInfo);
+refreshPointLabel(markerInfo);
 
 // Добавляем обработчик клика для показа информации
     marker.on('click', function() {
@@ -586,7 +663,7 @@ marker.deep = updatedPoint.deep;
 marker.filters = updatedPoint.filters;
 marker.debit = updatedPoint.debit;
 marker.comments = updatedPoint.comments;
-marker.color = updatedPoint.color || '#4361ee';
+marker.color = normalizeMarkerColor(updatedPoint.color);
 marker.fileNames = updatedPoint.fileNames || [];
 marker.fileName = updatedPoint.fileName || null;
 marker.lat = updatedPoint.lat !== undefined ? updatedPoint.lat : marker.lat;
@@ -597,9 +674,10 @@ marker.lng = updatedPoint.lng !== undefined ? updatedPoint.lng : marker.lng;
      color: '#ffffff'
  });
 marker.marker.setLatLng([marker.lat, marker.lng]);
+refreshPointLabel(marker);
 
 var fileCount = marker.fileNames ? marker.fileNames.length : (marker.fileName ? 1 : 0);
-var popupContent = `<strong>${marker.name || ''}</strong>`;
+var popupContent = `<strong>${escapeHtml(String(marker.name || ''))}</strong>`;
 if (fileCount > 0) {
     popupContent += `<br><small>Файлов: ${fileCount}</small>`;
 }
@@ -607,7 +685,7 @@ marker.marker.bindPopup(popupContent);
 
 const tooltipParts = [];
 if (marker.name) {
-    tooltipParts.push(`<strong>${escapeHtml(marker.name)}</strong>`);
+    tooltipParts.push(`<strong>${escapeHtml(String(marker.name))}</strong>`);
 }
 if (marker.deep !== undefined && marker.deep !== null && marker.deep !== '') {
     tooltipParts.push(`Глубина: ${escapeHtml(String(marker.deep))}`);
@@ -631,7 +709,7 @@ if (selectedMarkerIds.indexOf(marker.id) !== -1) {
 }
 
 function removeSelectedPoints() {
-   selectedMarkerIds.forEach(markerId => {
+   selectedMarkerIds.slice().forEach(markerId => {
     const marker = getMarkerById(markerId);
     if (marker) {
         var activeBridge = getBridge();
@@ -640,6 +718,19 @@ function removeSelectedPoints() {
         }
     }
    });
+}
+
+function clearMarkers() {
+markerQueue.length = 0;
+markerQueueOffset = 0;
+markers.clearLayers();
+markerLabels.clearLayers();
+markerData = [];
+markerIndex.clear();
+selectedMarkerIds = [];
+updateNavTree();
+updateSelectedPointsList();
+document.getElementById('point-info').innerHTML = 'Выберите точку на карте или в списке';
 }
 
 function updateNavTree() {
@@ -727,7 +818,7 @@ function renderNavTree() {
             // Добавляем счетчик файлов к названию точки
             const fileCount = marker.fileNames ? marker.fileNames.length : 0;
             markerInfo.innerHTML = `
-                <span>${marker.name}</span>
+                <span>${escapeHtml(String(marker.name || ''))}</span>
                 ${fileCount > 0 ? `<span class="file-count">${fileCount}</span>` : ''}
             `;
             markerInfo.title = marker.name + (fileCount > 0 ? ` (${fileCount} файлов)` : '');
@@ -744,7 +835,7 @@ function renderNavTree() {
 
             const visibilityBtn = document.createElement('button');
             visibilityBtn.className = 'icon-btn';
-            visibilityBtn.innerHTML = marker.visible ? '👁' : '👁‍🗨';
+            visibilityBtn.textContent = marker.visible ? '●' : '○';
             visibilityBtn.title = marker.visible ? 'Скрыть точку' : 'Показать точку';
             visibilityBtn.onclick = (function(marker) {
                 return function(e) {
@@ -755,7 +846,7 @@ function renderNavTree() {
 
             const deleteBtn = document.createElement('button');
             deleteBtn.classList.add('delete-btn');
-            deleteBtn.innerHTML = '🗑';
+            deleteBtn.textContent = '×';
             deleteBtn.title = 'Удалить точку';
             deleteBtn.onclick = (function(markerId) {
                 return function(e) {
@@ -803,10 +894,10 @@ function renderNavTree() {
             const groupId = this.getAttribute('data-color');
             const groupMarkers = groupedMarkers[groupId];
             const allVisible = groupMarkers.every(m => m.visible);
+            const targetVisible = !allVisible;
 
             groupMarkers.forEach(marker => {
-                marker.visible = !allVisible;
-                setMarkerVisibility(marker.id, marker.visible);
+                setMarkerVisibility(marker.id, targetVisible);
             });
 
             updateNavTree();
@@ -867,14 +958,14 @@ function renderSelectedPointsList() {
                 // Добавляем счетчик файлов к названию точки
                 const fileCount = marker.fileNames ? marker.fileNames.length : 0;
                 pointName.innerHTML = `
-                    <span>${marker.name}</span>
+                    <span>${escapeHtml(String(marker.name || ''))}</span>
                     ${fileCount > 0 ? `<span class="file-count">${fileCount}</span>` : ''}
                 `;
                 pointName.title = marker.name + (fileCount > 0 ? ` (${fileCount} файлов)` : '');
 
                 const removeBtn = document.createElement('button');
                 removeBtn.className = 'remove-selected-btn';
-                removeBtn.innerHTML = '✗';
+                removeBtn.textContent = '×';
                 removeBtn.title = 'Убрать из выбранных';
                 removeBtn.onclick = (function(markerId) {
                     return function() {
@@ -910,7 +1001,7 @@ const files = (marker.fileNames && marker.fileNames.length > 0)
 
 if (files.length > 0) {
     const fileItemsHtml = files.map(fileName => {
-        const safeName = escapeHtml(fileName);
+        const safeName = escapeHtml(String(fileName));
         return `
             <div class="file-item">
                 <span class="file-name" title="${safeName}">${safeName}</span>
@@ -932,15 +1023,27 @@ if (files.length > 0) {
     fileHtml = '<p><strong>Прикрепленные файлы:</strong> отсутствуют</p>';
 }
 
+const safePointName = escapeHtml(String(marker.name || ''));
+const safeDeep = escapeHtml(String(marker.deep || ''));
+const safeFilters = escapeHtml(String(marker.filters || ''));
+const safeDebit = escapeHtml(String(marker.debit || ''));
+const safeComments = escapeHtml(String(marker.comments || ''));
+const markerLat = Number(marker.lat);
+const markerLng = Number(marker.lng);
+const coordsText = Number.isFinite(markerLat) && Number.isFinite(markerLng)
+    ? `${markerLat.toFixed(6)}, ${markerLng.toFixed(6)}`
+    : 'не указаны';
+const safeColor = normalizeMarkerColor(marker.color);
+
 pointInfo.innerHTML = `
-    <p><strong>Название:</strong> ${marker.name}</p>
-    <p><strong>Координаты:</strong> ${marker.lat.toFixed(6)}, ${marker.lng.toFixed(6)}</p>
-    <p><strong>Глубина:</strong> ${marker.deep}</p>
-    <p><strong>Фильтры:</strong> ${marker.filters}</p>
-    <p><strong>Дебит:</strong> ${marker.debit}</p>
-    <p><strong>Комментарии:</strong> ${marker.comments}</p>
+    <p><strong>Название:</strong> ${safePointName}</p>
+    <p><strong>Координаты:</strong> ${coordsText}</p>
+    <p><strong>Глубина:</strong> ${safeDeep}</p>
+    <p><strong>Фильтры:</strong> ${safeFilters}</p>
+    <p><strong>Дебит:</strong> ${safeDebit}</p>
+    <p><strong>Комментарии:</strong> ${safeComments}</p>
     ${fileHtml}
-    <p><strong>Цвет маркера:</strong> <span style="color:${marker.color}">${marker.color}</span></p>
+    <p><strong>Цвет маркера:</strong> <span style="color:${safeColor}">${safeColor}</span></p>
 `;
 }
 
@@ -993,28 +1096,33 @@ updateSelectedPointsList();
 
 function setMarkerVisibility(markerId, visible) {
 const markerInfo = getMarkerById(markerId);
-if (markerInfo) {
-    markerInfo.visible = visible;
-    if (visible) {
+if (!markerInfo || markerInfo.visible === visible) {
+    return;
+}
+
+markerInfo.visible = visible;
+if (visible) {
+    if (!markers.hasLayer(markerInfo.marker)) {
         markers.addLayer(markerInfo.marker);
-    } else {
+    }
+} else {
+    if (markers.hasLayer(markerInfo.marker)) {
         markers.removeLayer(markerInfo.marker);
     }
 }
+updatePointLabelVisibility(markerInfo);
 }
 
 function toggleMarkerVisibility(markerId) {
 const markerInfo = getMarkerById(markerId);
 if (markerInfo) {
-    markerInfo.visible = !markerInfo.visible;
-    setMarkerVisibility(markerId, markerInfo.visible);
+    setMarkerVisibility(markerId, !markerInfo.visible);
     updateNavTree();
 }
 }
 
 function hideAllMarkers() {
 markerData.forEach(marker => {
-    marker.visible = false;
     setMarkerVisibility(marker.id, false);
 });
 updateNavTree();
@@ -1022,7 +1130,6 @@ updateNavTree();
 
 function showAllMarkers() {
 markerData.forEach(marker => {
-    marker.visible = true;
     setMarkerVisibility(marker.id, true);
 });
 updateNavTree();
@@ -1032,7 +1139,6 @@ function hideSelectedMarkers() {
 selectedMarkerIds.forEach(id => {
     const markerInfo = getMarkerById(id);
     if (markerInfo) {
-        markerInfo.visible = false;
         setMarkerVisibility(id, false);
     }
 });
@@ -1043,7 +1149,6 @@ function showSelectedMarkers() {
 selectedMarkerIds.forEach(id => {
     const markerInfo = getMarkerById(id);
     if (markerInfo) {
-        markerInfo.visible = true;
         setMarkerVisibility(id, true);
     }
 });
@@ -1051,6 +1156,7 @@ updateNavTree();
 }
 
 function changeMarkerColor(color) {
+color = normalizeMarkerColor(color);
 if (selectedMarkerIds.length === 0) {
     alert('Сначала выберите маркеры, нажав на них в списке или на карте');
     return;
@@ -1084,7 +1190,7 @@ if (colorChangeQueue.length === 0 || !activeBridgeForColor) return;
 const latestColors = {};
 colorChangeQueue.forEach(change => {
     change.markerIds.forEach(id => {
-        latestColors[id] = change.color;
+        latestColors[id] = normalizeMarkerColor(change.color);
     });
 });
 
@@ -1095,19 +1201,9 @@ markerData.forEach(marker => {
     }
 });
 
-// Отправляем только необходимые данные
-const dataToSend = markerData.map(marker => ({
-    id: marker.id,
-    lat: marker.lat,
-    lng: marker.lng,
-    name: marker.name,
-    deep: marker.deep,
-    filters: marker.filters,
-    debit: marker.debit,
-    comments: marker.comments,
-    color: marker.color,
-    fileName: marker.fileName,  // Для обратной совместимости
-    fileNames: marker.fileNames  // Массив файлов
+const dataToSend = Object.keys(latestColors).map(id => ({
+    id: id,
+    color: latestColors[id]
 }));
 
 activeBridgeForColor.changeColor(JSON.stringify(dataToSend));
@@ -1117,6 +1213,9 @@ colorChangeQueue = [];
 function removeMarker(id) {
 const index = markerData.findIndex(m => m.id === id);
 if (index !== -1) {
+    if (markerData[index].labelMarker) {
+        markerLabels.removeLayer(markerData[index].labelMarker);
+    }
     markers.removeLayer(markerData[index].marker);
     markerData.splice(index, 1);
     markerIndex.delete(id);
@@ -1133,33 +1232,49 @@ if (index !== -1) {
 }
 }
 
-function enableClickHandler() {
-map.on('click', function(e) {
+function handleAddPointClick(e) {
     var activeBridge = getBridge();
     if (activeBridge) {
         activeBridge.addPoint(e.latlng.lat, e.latlng.lng);
     }
-});
+}
+
+function enableClickHandler() {
+if (addPointClickEnabled) {
+    return;
+}
+
+map.on('click', handleAddPointClick);
+addPointClickEnabled = true;
 }
 
 function disableClickHandler() {
-map.off('click');
+if (!addPointClickEnabled) {
+    return;
+}
+
+map.off('click', handleAddPointClick);
+addPointClickEnabled = false;
 }
 
 function searchPoints() {
-hideAllMarkers()
 const searchText = document.getElementById('search-input').value.toLowerCase().trim();
 const resultsContainer = document.getElementById('search-results');
 
 if (!searchText) {
     resultsContainer.style.display = 'none';
+    showAllMarkers();
     return;
 }
 
 // Ищем точки только по названию
 const results = markerData.filter(marker =>
-    marker.name && marker.name.toLowerCase().includes(searchText)
+    marker.name && String(marker.name).toLowerCase().includes(searchText)
 );
+
+markerData.forEach(marker => {
+    setMarkerVisibility(marker.id, false);
+});
 
 // Отображаем результаты
 if (results.length === 0) {
@@ -1167,12 +1282,12 @@ if (results.length === 0) {
 } else {
     resultsContainer.innerHTML = '';
     results.forEach(marker => {
-        toggleMarkerVisibility(marker.id)
+        setMarkerVisibility(marker.id, true);
         const fileCount = marker.fileNames ? marker.fileNames.length : 0;
         const resultItem = document.createElement('div');
         resultItem.className = 'search-result-item';
         resultItem.innerHTML = `
-            <div>${marker.name}</div>
+            <div>${escapeHtml(String(marker.name || ''))}</div>
             <small style="color: #666;">Файлов: ${fileCount}</small>
         `;
 
@@ -1191,6 +1306,7 @@ if (results.length === 0) {
     });
 }
 
+updateNavTree();
 resultsContainer.style.display = 'block';
 }
 

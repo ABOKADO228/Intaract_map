@@ -3,6 +3,15 @@ var selectedFiles = [];
 var existingFiles = [];
 var initialFormData = window.initialFormData || null;
 
+function escapeHtml(unsafe) {
+    return String(unsafe || '')
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+}
+
 // Инициализация WebChannel
 document.addEventListener("DOMContentLoaded", function() {
     if (typeof qt !== 'undefined') {
@@ -23,10 +32,10 @@ function applyInitialData() {
     var title = document.getElementById('form-title');
     var submitBtn = document.getElementById('submit-btn');
     if (title) {
-        title.textContent = '✏️ Редактирование точки';
+        title.textContent = 'Редактирование точки';
     }
     if (submitBtn) {
-        submitBtn.textContent = '💾 Сохранить изменения';
+        submitBtn.textContent = 'Сохранить изменения';
     }
 
     document.getElementById('name').value = initialFormData.name || '';
@@ -123,10 +132,11 @@ function updateFileList() {
         fileList.appendChild(header);
 
         existingFiles.forEach(function(fileName) {
+            const safeName = escapeHtml(fileName);
             const fileItem = document.createElement('div');
             fileItem.className = 'file-item existing';
             fileItem.innerHTML = `
-                <span class="file-name">${fileName}</span>
+                <span class="file-name">${safeName}</span>
                 <span class="file-status">(уже прикреплен)</span>
             `;
             fileList.appendChild(fileItem);
@@ -141,12 +151,13 @@ function updateFileList() {
     }
 
     selectedFiles.forEach(function(file, index) {
+        const safeName = escapeHtml(file.fileName);
         const fileItem = document.createElement('div');
         fileItem.className = 'file-item';
         fileItem.innerHTML = `
-            <span class="file-name">${file.fileName}</span>
+            <span class="file-name">${safeName}</span>
             <button type="button" class="remove-file" data-index="${index}">
-                ✕
+                ×
             </button>
         `;
         fileList.appendChild(fileItem);

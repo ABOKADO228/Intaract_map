@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import (
     QGridLayout,
     QGroupBox,
     QHBoxLayout,
+    QFileDialog,
     QInputDialog,
     QLabel,
     QLineEdit,
@@ -155,6 +156,7 @@ class MapApp(QMainWindow):
         self.current_bounds = None
         self.current_zoom = 12
         self.point_dialog_was_saved = False
+        self.point_dialog_open = False
 
         self.setup_ui()
         self.setup_web_channel()
@@ -186,8 +188,14 @@ class MapApp(QMainWindow):
 
     def setup_toolbar(self, layout):
         toolbar = QWidget()
-        toolbar_layout = QHBoxLayout(toolbar)
+        toolbar_layout = QVBoxLayout(toolbar)
         toolbar_layout.setContentsMargins(0, 0, 0, 0)
+        toolbar_layout.setSpacing(5)
+
+        point_tools_layout = QHBoxLayout()
+        map_tools_layout = QHBoxLayout()
+        point_tools_layout.setContentsMargins(0, 0, 0, 0)
+        map_tools_layout.setContentsMargins(0, 0, 0, 0)
 
         self.btn_add_point = QPushButton("Добавить точку")
         self.btn_add_point.clicked.connect(self.enable_add_point_mode)
@@ -197,6 +205,16 @@ class MapApp(QMainWindow):
         self.btn_del_point.clicked.connect(self.remove_selected_points)
         self.btn_edit_point = QPushButton("Изменить выбранную точку")
         self.btn_edit_point.clicked.connect(self.request_point_edit)
+        self.btn_export_points = QPushButton("Экспорт данных")
+        self.btn_export_points.clicked.connect(self.export_points)
+        self.btn_export_points.setToolTip(
+            "ZIP/RAR: точки и файлы. GDDF: только точки."
+        )
+        self.btn_import_points = QPushButton("Импорт данных")
+        self.btn_import_points.clicked.connect(self.import_points)
+        self.btn_import_points.setToolTip(
+            "Импорт ZIP/RAR-архива с файлами или обычного GDDF."
+        )
 
         self.btn_download_map = QPushButton("Скачать офлайн-карту")
         self.btn_download_map.clicked.connect(self.download_offline_map)
@@ -210,42 +228,80 @@ class MapApp(QMainWindow):
         self.btn_delete_area = QPushButton("Удалить область из кэша")
         self.btn_delete_area.clicked.connect(self.remove_offline_area)
 
-        buttons = [
+        point_buttons = [
             self.btn_add_point,
             self.btn_add_point_by_coords,
             self.btn_del_point,
             self.btn_edit_point,
+            self.btn_export_points,
+            self.btn_import_points,
+        ]
+        map_buttons = [
             self.btn_download_map,
             self.btn_download_visible,
             self.btn_offline_stats,
             self.btn_delete_area,
         ]
 
-        for btn in buttons:
-            btn.setMinimumHeight(35)
-            btn.setMinimumWidth(160)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet(
-                """
-QPushButton {
+        def button_style(background, hover, text="#ffffff", border=None):
+            border = border or background
+            return f"""
+QPushButton {{
     padding: 8px 12px;
-    background: #4361ee;
-    color: white;
-    border: none;
+    background: {background};
+    color: {text};
+    border: 1px solid {border};
     border-radius: 6px;
     font-weight: bold;
-}
-QPushButton:hover {
-    background-color: #2980b9;
-}
-QPushButton:pressed {
-    background-color: #1c6ea4;
+}}
+QPushButton:hover {{
+    background-color: {hover};
+}}
+QPushButton:pressed {{
+    background-color: {hover};
+}}
+"""
+
+        primary_style = button_style("#2563eb", "#1d4ed8")
+        danger_style = button_style("#dc2626", "#b91c1c")
+        secondary_style = button_style("#f8fafc", "#eef2ff", "#1f2937", "#d8e0ea")
+
+        for btn in point_buttons + map_buttons:
+            btn.setMinimumHeight(35)
+            btn.setMinimumWidth(150)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setStyleSheet(primary_style)
+
+        self.btn_del_point.setStyleSheet(danger_style)
+        self.btn_delete_area.setStyleSheet(danger_style)
+        for btn in map_buttons:
+            if btn is not self.btn_delete_area:
+                btn.setStyleSheet(secondary_style)
+
+        section_label_style = """
+QLabel {
+    color: #475569;
+    font-weight: 700;
+    padding: 2px 0 0 2px;
 }
 """
-            )
-            toolbar_layout.addWidget(btn)
+        point_label = QLabel("Точки, файлы и архивы")
+        point_label.setStyleSheet(section_label_style)
+        map_label = QLabel("Офлайн-карта")
+        map_label.setStyleSheet(section_label_style)
 
-        toolbar_layout.addStretch()
+        for btn in point_buttons:
+            point_tools_layout.addWidget(btn)
+        point_tools_layout.addStretch()
+
+        for btn in map_buttons:
+            map_tools_layout.addWidget(btn)
+        map_tools_layout.addStretch()
+
+        toolbar_layout.addWidget(point_label)
+        toolbar_layout.addLayout(point_tools_layout)
+        toolbar_layout.addWidget(map_label)
+        toolbar_layout.addLayout(map_tools_layout)
         layout.addWidget(toolbar)
 
     def remove_selected_points(self):
@@ -280,6 +336,133 @@ QPushButton:pressed {
             self.edit_point(selection[0])
 
         self.map_view.page().runJavaScript(script, handle_selection)
+
+    def export_points(self):
+        default_path = str(Path.home() / "points_export.zip")
+        file_path, selected_filter = QFileDialog.getSaveFileName(
+            self,
+            "Экспорт данных",
+            default_path,
+            (
+                "Архив с точками и файлами (*.zip *.rar);;"
+                "Geo Drilling Data Format - только точки (*.gddf);;"
+                "Все файлы (*)"
+            ),
+        )
+
+        if not file_path:
+            return
+
+        export_path = Path(file_path)
+        suffix = export_path.suffix.lower()
+        if suffix not in {".zip", ".rar", ".gddf"}:
+            if "GDDF" in selected_filter:
+                export_path = export_path.with_suffix(".gddf")
+            else:
+                export_path = export_path.with_suffix(".zip")
+            suffix = export_path.suffix.lower()
+
+        try:
+            if suffix in {".zip", ".rar"}:
+                result = self.data_manager.export_archive(str(export_path))
+                message = (
+                    f"Экспортировано точек: {result.get('exported', 0)}\n"
+                    f"Добавлено файлов: {result.get('files_exported', 0)}\n"
+                    f"Файл: {export_path.name}"
+                )
+                if result.get("missing_files", 0):
+                    message += (
+                        "\nНе найдено вложений: "
+                        f"{result.get('missing_files', 0)}"
+                    )
+                status_message = (
+                    f"Экспортировано {result.get('exported', 0)} точек и "
+                    f"{result.get('files_exported', 0)} файлов в {export_path.name}"
+                )
+            else:
+                exported_count = self.data_manager.export_points(str(export_path))
+                message = (
+                    f"Экспортировано точек: {exported_count}\n"
+                    f"Файл: {export_path.name}"
+                )
+                status_message = (
+                    f"Экспортировано {exported_count} точек в {export_path.name}"
+                )
+        except ValueError as exc:
+            QMessageBox.warning(self, "Экспорт данных", str(exc))
+            return
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Экспорт данных",
+                f"Не удалось экспортировать данные:\n{exc}",
+            )
+            return
+
+        QMessageBox.information(self, "Экспорт данных", message)
+        self.statusBar().showMessage(status_message)
+
+    def import_points(self):
+        file_path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Импорт данных",
+            str(Path.home()),
+            (
+                "Архив или GDDF (*.zip *.rar *.gddf);;"
+                "Архив с точками и файлами (*.zip *.rar);;"
+                "Geo Drilling Data Format (*.gddf);;"
+                "Все файлы (*)"
+            ),
+        )
+
+        if not file_path:
+            return
+
+        try:
+            result = self.data_manager.import_points(file_path)
+        except ValueError as exc:
+            QMessageBox.warning(self, "Импорт данных", str(exc))
+            return
+        except Exception as exc:
+            QMessageBox.critical(
+                self,
+                "Импорт данных",
+                f"Не удалось импортировать данные:\n{exc}",
+            )
+            return
+
+        self.points = self.data_manager.current_data
+        imported_points = result.get("points", [])
+        if imported_points:
+            points_json = json.dumps(imported_points, ensure_ascii=False)
+            self.map_view.page().runJavaScript(
+                f"""
+                if (typeof enqueueMarkers === 'function') {{
+                    enqueueMarkers({points_json});
+                }}
+                """
+            )
+
+        imported = result.get("imported", 0)
+        skipped = result.get("skipped", 0)
+        invalid = result.get("invalid", 0)
+        files_imported = result.get("files_imported", 0)
+        missing_files = result.get("missing_files", 0)
+        message = (
+            f"Импортировано точек: {imported}\n"
+            f"Пропущено существующих или повторяющихся точек: {skipped}"
+        )
+        if files_imported or missing_files:
+            message += f"\nИмпортировано файлов: {files_imported}"
+        if missing_files:
+            message += f"\nНе найдено файлов в архиве: {missing_files}"
+        if invalid:
+            message += f"\nНекорректных записей: {invalid}"
+
+        QMessageBox.information(self, "Импорт данных", message)
+        self.statusBar().showMessage(
+            f"Импортировано {imported} точек и {files_imported} файлов, пропущено {skipped}"
+        )
 
     def setup_web_channel(self):
         self.bridge = Bridge(self)
@@ -336,71 +519,47 @@ QPushButton:pressed {
     def get_current_zoom(self):
         return self.current_zoom
 
+    def _set_add_point_button_active(self, active: bool) -> None:
+        background = "#1d4ed8" if active else "#2563eb"
+        hover = "#1e40af" if active else "#1d4ed8"
+        self.btn_add_point.setStyleSheet(
+            f"""
+            QPushButton {{
+                padding: 8px 12px;
+                background: {background};
+                color: white;
+                border: 1px solid {background};
+                border-radius: 6px;
+                font-weight: bold;
+                width: 100%;
+            }}
+            QPushButton:hover {{
+                background-color: {hover};
+            }}
+            QPushButton:pressed {{
+                background-color: {hover};
+            }}
+        """
+        )
+
     def enable_add_point_mode(self):
         if not self.point_mode:
             self.statusBar().showMessage("Режим добавления: кликните на карту")
             self.point_mode = True
             self.map_view.page().runJavaScript("enableClickHandler();")
-            self.btn_add_point.setStyleSheet(
-                """
-                QPushButton {
-                    padding: 8px 12px;
-                    background: #1c6ea4;
-                    color: white;
-                    border: none;
-                    border-radius: 6px;
-                    font-weight: bold;
-                    width: 100%;
-                }
-                QPushButton:hover {
-                    background-color: #2980b9;
-                }
-                QPushButton:pressed {
-                    background-color: #1c6ea4;
-                }
-            """
-            )
+            self._set_add_point_button_active(True)
         else:
-            self.statusBar().showMessage("Отмена режима добавления точки")
-            self.point_mode = False
-            self.map_view.page().runJavaScript("disableClickHandler();")
-            self.btn_add_point.setStyleSheet(
-                """
-                QPushButton {
-                    padding: 8px 12px;
-                    background: #4361ee;
-                    color: white;
-                    border: none;
-                    border-radius: 6px;
-                    font-weight: bold;
-                    width: 100%;
-                }
-                QPushButton:hover {
-                    background-color: #2980b9;
-                }
-                QPushButton:pressed {
-                    background-color: #1c6ea4;
-                }
-            """
-            )
+            self.cancel_point_addition("Отмена режима добавления точки")
 
     def add_point(self, lat, lng):
         if not self.point_mode:
             return
 
-        self._open_point_dialog(lat, lng, via_map_click=True)
-
-    def edit_point(self, point_id):
-        point = next((p for p in self.points if p.get("id") == point_id), None)
-        if not point:
-            QMessageBox.warning(self, "Редактирование", "Точка не найдена")
+        if self.point_dialog_open:
+            self.statusBar().showMessage("Сначала сохраните или закройте текущую форму точки")
             return
 
-        self.edit_dialog = DialogWindow(self, point)
-        self.edit_dialog.dataSubmitted.connect(
-            lambda data, pid=point_id: self.process_point_edit(pid, data)
-        )
-        self.edit_dialog.show()
+        self._open_point_dialog(lat, lng, via_map_click=True)
 
     def edit_point(self, point_id):
         point = next((p for p in self.points if p.get("id") == point_id), None)
@@ -429,13 +588,14 @@ QPushButton:pressed {
         }
 
         point_id = self.data_manager.add_point(new_point)
+        new_point["id"] = point_id
 
         js_code = f"""
         addMarker(
             {lat},
             {lng},
             {json.dumps(new_point['name'])},
-            '{point_id}',
+            {json.dumps(point_id)},
             {json.dumps(new_point['deep'])},
             {json.dumps(new_point['filters'])},
             {json.dumps(new_point['debit'])},
@@ -446,41 +606,29 @@ QPushButton:pressed {
         );
         """
         self.map_view.page().runJavaScript(js_code)
-        self.statusBar().showMessage(
-            f"Добавлена точка: {new_point['name']} с {len(new_point['fileNames'])} файлами"
-        )
-        self.point_dialog_was_saved = True
         if self.point_mode:
-            self.map_view.page().runJavaScript("disableClickHandler();")
-            self.point_mode = False
-            self.btn_add_point.setStyleSheet(
-                """
-                QPushButton {
-                    padding: 8px 12px;
-                    background: #4361ee;
-                    color: white;
-                    border: none;
-                    border-radius: 6px;
-                    font-weight: bold;
-                    width: 100%;
-                }
-                QPushButton:hover {
-                    background-color: #2980b9;
-                }
-                QPushButton:pressed {
-                    background-color: #1c6ea4;
-                }
-            """
+            self.statusBar().showMessage(
+                f"Добавлена точка: {new_point['name']}. Кликните на карту для следующей точки"
             )
+        else:
+            self.statusBar().showMessage(
+                f"Добавлена точка: {new_point['name']} с {len(new_point['fileNames'])} файлами"
+            )
+        self.point_dialog_was_saved = True
         self.points = self.data_manager.current_data
-        self.dialog_window.close()
+        if hasattr(self, "dialog_window"):
+            self.dialog_window.close()
 
     def focus_map_on(self, lat, lng):
         js_code = f"focusOnCoordinates({lat}, {lng});"
         self.map_view.page().runJavaScript(js_code)
 
     def _open_point_dialog(self, lat, lng, via_map_click=False):
+        if self.point_dialog_open:
+            return
+
         self.point_dialog_was_saved = False
+        self.point_dialog_open = True
         self.dialog_window = DialogWindow(self)
         self.dialog_window.dataSubmitted.connect(
             lambda data: self.process_point_data(lat, lng, data)
@@ -494,6 +642,7 @@ QPushButton:pressed {
         self.focus_map_on(lat, lng)
 
     def on_point_dialog_closed(self, via_map_click: bool):
+        self.point_dialog_open = False
         if getattr(self, "point_dialog_was_saved", False):
             return
 
@@ -529,59 +678,23 @@ QPushButton:pressed {
 
         if self.data_manager.update_point(point_id, updated_point):
             self.points = self.data_manager.current_data
+            saved_point = next((p for p in self.points if p.get("id") == point_id), updated_point)
 
-            js_code = f"updateMarkerData({json.dumps(updated_point, ensure_ascii=False)});"
+            js_code = f"updateMarkerData({json.dumps(saved_point, ensure_ascii=False)});"
             self.map_view.page().runJavaScript(js_code)
             self.statusBar().showMessage(
-                f"Данные точки '{updated_point.get('name')}' обновлены"
+                f"Данные точки '{saved_point.get('name')}' обновлены"
             )
             if hasattr(self, "edit_dialog"):
                 self.edit_dialog.close()
         else:
             QMessageBox.warning(self, "Редактирование", "Не удалось обновить точку")
 
-    def process_point_edit(self, point_id, data):
-        point = next((p for p in self.points if p.get("id") == point_id), None)
-        if not point:
-            QMessageBox.warning(self, "Редактирование", "Точка не найдена")
-            return
-
-        combined_files = (
-            (data.get("existingFileNames") or point.get("fileNames") or [])
-            + data.get("fileNames", [])
-        )
-
-        updated_point = {
-            **point,
-            "name": data.get("name", point.get("name")),
-            "deep": data.get("deep", point.get("deep")),
-            "filters": data.get("filters", point.get("filters")),
-            "debit": data.get("debit", point.get("debit")),
-            "comments": data.get("comments", point.get("comments")),
-            "color": data.get("color", point.get("color", "#4361ee")),
-            "fileNames": combined_files,
-        }
-        updated_point["fileName"] = (
-            updated_point.get("fileNames", [""])[0] if updated_point.get("fileNames") else ""
-        )
-
-        if self.data_manager.update_point(point_id, updated_point):
-            self.points = self.data_manager.current_data
-
-            js_code = f"updateMarkerData({json.dumps(updated_point, ensure_ascii=False)});"
-            self.map_view.page().runJavaScript(js_code)
-            self.statusBar().showMessage(
-                f"Данные точки '{updated_point.get('name')}' обновлены"
-            )
-            if hasattr(self, "edit_dialog"):
-                self.edit_dialog.close()
-        else:
-            QMessageBox.warning(self, "Редактирование", "Не удалось обновить точку")
-
-    def cancel_point_addition(self):
-        self.statusBar().showMessage("Добавление точки отменено")
+    def cancel_point_addition(self, message="Добавление точки отменено"):
+        self.statusBar().showMessage(message)
         self.point_mode = False
         self.map_view.page().runJavaScript("disableClickHandler();")
+        self._set_add_point_button_active(False)
 
     def prompt_coordinates(self):
         dialog = QDialog(self)
@@ -725,20 +838,21 @@ QPushButton:pressed {
             self.map_view.page().runJavaScript("clearMarkers();")
             self.statusBar().showMessage("Все точки удалены")
             self.point_mode = False
+            self.map_view.page().runJavaScript("disableClickHandler();")
+            self._set_add_point_button_active(False)
 
     def update_color(self, points_data):
         try:
-            points_dict = {point["id"]: point for point in self.data_manager.current_data}
-
+            color_updates = {}
             for point in points_data:
-                if point["id"] in points_dict:
-                    points_dict[point["id"]]["color"] = point.get("color", "#4361ee")
+                point_id = point.get("id")
+                if point_id:
+                    color_updates[point_id] = point.get("color", "#4361ee")
 
-            self.data_manager.current_data = list(points_dict.values())
-            self.data_manager.save_data()
+            updated_count = self.data_manager.update_point_colors(color_updates)
             self.points = self.data_manager.current_data
 
-            self.statusBar().showMessage("Цвета маркеров успешно обновлены")
+            self.statusBar().showMessage(f"Обновлено цветов маркеров: {updated_count}")
         except Exception as exc:
             print(f"Ошибка при обновлении цветов: {exc}")
             self.statusBar().showMessage("Ошибка при обновлении цветов маркеров")

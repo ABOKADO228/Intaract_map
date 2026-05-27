@@ -6,7 +6,8 @@
 Скрипт:
 * ставит зависимости из requirements.txt (включая PyInstaller),
 * запускает существующий build_exe.py,
-* проверяет, что ключевые файлы сборки лежат в output/Карта скважин.
+* по умолчанию собирает один файл output/Карта скважин.exe.
+  Для старого режима папки задайте PYINSTALLER_BUILD_MODE=onedir.
 """
 
 from __future__ import annotations
@@ -23,6 +24,7 @@ BASE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BASE_DIR.parent
 OUTPUT_DIR = PROJECT_ROOT.parent / "output"
 DIST_DIR = OUTPUT_DIR / "Карта скважин"
+ONEFILE_EXE = OUTPUT_DIR / "Карта скважин.exe"
 REQUIREMENTS_FILE = BASE_DIR / "requirements.txt"
 WARN_DIR = OUTPUT_DIR / "build" / "Карта скважин"
 
@@ -127,8 +129,9 @@ def _qt_process_candidates(base: Path) -> Iterable[Path]:
 
 def verify_build_outputs() -> list[CheckResult]:
     checks: list[CheckResult] = []
+    onefile_mode = ONEFILE_EXE.exists()
 
-    exe_path = DIST_DIR / "Карта скважин.exe"
+    exe_path = ONEFILE_EXE if onefile_mode else DIST_DIR / "Карта скважин.exe"
     checks.append(
         CheckResult(
             name="EXE создан",
@@ -137,19 +140,28 @@ def verify_build_outputs() -> list[CheckResult]:
         )
     )
 
-    webengine_present = False
-    for candidate in _qt_process_candidates(DIST_DIR):
-        if candidate.exists():
-            webengine_present = True
-            break
-
-    checks.append(
-        CheckResult(
-            name="QtWebEngineProcess доступен",
-            passed=webengine_present,
-            details="Файл найден в одной из стандартных папок" if webengine_present else "Файл не найден",
+    if onefile_mode:
+        checks.append(
+            CheckResult(
+                name="Режим сборки",
+                passed=True,
+                details="onefile: QtWebEngine будет распакован во временный каталог при запуске",
+            )
         )
-    )
+    else:
+        webengine_present = False
+        for candidate in _qt_process_candidates(DIST_DIR):
+            if candidate.exists():
+                webengine_present = True
+                break
+
+        checks.append(
+            CheckResult(
+                name="QtWebEngineProcess доступен",
+                passed=webengine_present,
+                details="Файл найден в одной из стандартных папок" if webengine_present else "Файл не найден",
+            )
+        )
 
     warn_files = sorted(WARN_DIR.glob("warn-*.txt"))
     warn_lines: list[str] = []
@@ -195,7 +207,8 @@ def main() -> None:
     if not all(r.passed for r in results):
         raise SystemExit("Сборка завершилась, но найдены проблемы. Проверьте логи выше.")
 
-    print("Готово! Сборка находится в папке:", DIST_DIR)
+    output_path = ONEFILE_EXE if ONEFILE_EXE.exists() else DIST_DIR
+    print("Готово! Сборка находится здесь:", output_path)
 
 
 if __name__ == "__main__":

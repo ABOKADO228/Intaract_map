@@ -1,22 +1,53 @@
-# Testing Report
+# Отчет о проверке
 
-## Environment
-- Repository: Intaract_map
-- Date: 2025-11-21T10:10:00Z
+Дата проверки: 2026-05-27.
 
-## Actions
-1. Attempted to install dependencies via: python -m pip install -r src/my_package/requirements.txt
-2. Attempted to run the PyInstaller build with: python src/my_package/build_exe.py
-3. Attempted to start the application in offscreen mode with: QT_QPA_PLATFORM=offscreen QTWEBENGINE_CHROMIUM_FLAGS="--no-sandbox" python src/my_package/map_app.py
-4. Attempted to install system GL libraries with: sudo apt-get update
+## Окружение
 
-## Results
-- Dependency installation again failed to download PyInstaller==6.16.0 because the proxy blocked the request (HTTP 403). Other packages were already present.
-- Build could not proceed because PyInstaller is not installed and no offline wheel was provided via PYINSTALLER_WHEEL.
-- Runtime launch failed because the system library libGL.so.1 is missing, which is required by PyQtWebEngine.
-- The package index is unreachable via apt (403 proxy), so installing libGL from the distribution repositories was not possible.
+- Репозиторий: `Intaract_map`
+- ОС: Windows 11
+- Python: 3.13.5 из `.venv`
+- PyInstaller: 6.16.0
+- Node.js: используется для smoke-проверки JavaScript карты
 
-## Notes
-- Access to PyPI (or a local wheel provided via PYINSTALLER_WHEEL) is required to install PyInstaller and complete the build.
-- Installing libGL.so.1 (for example via the libgl1 package on Debian/Ubuntu) is needed to run the Qt application in this environment.
-- Proxy access to the apt repositories must be fixed or a local package mirror provided to fetch libGL.
+## Выполненные проверки
+
+1. Синтаксис JavaScript:
+   - `node --check src\my_package\html_templates\assets\js\map.js`
+   - `node --check src\my_package\html_templates\assets\js\form.js`
+   - `node --check tests\smoke_map_js.js`
+   - Результат: ошибок нет.
+
+2. Smoke-тест карты:
+   - `node tests\smoke_map_js.js`
+   - Результат: `map js smoke ok`.
+   - Проверено: несколько новых точек подряд отображаются на карте, обработчик добавления не дублируется, отключение обработчика не ломает остальные клики, подписи появляются при zoom `15`, скрытие/показ маркеров синхронизирует подписи, удаление убирает маркер и подпись, offline-слой включается.
+
+3. Python unit-тесты:
+   - `.\.venv\Scripts\python.exe -B -m unittest discover -s tests`
+   - Результат: `Ran 8 tests ... OK`.
+   - Проверено: экспорт/импорт `.gddf`, ZIP-архив с точками и файлами, пропуск дубликатов при повторном импорте архива, защита ZIP от небезопасных путей, безопасное переименование вложений при конфликте имен, добавление/изменение/удаление точки, нормализация некорректных цветов, чтение закэшированного офлайн-тайла без сетевого запроса.
+
+4. Python-синтаксис затронутых модулей:
+   - `.\.venv\Scripts\python.exe -B -m py_compile src\my_package\map_app.py src\my_package\bridge.py src\my_package\data_manager.py src\my_package\gddf.py src\my_package\gddf_archive.py src\my_package\point_utils.py src\my_package\config.py src\my_package\tile_manager.py src\my_package\build_exe.py`
+   - Результат: ошибок нет.
+
+5. Сборка отдельного `exe`:
+   - `.\.venv\Scripts\python.exe -B src\my_package\build_exe.py`
+   - Результат: сборка успешна, создан `output\Карта скважин.exe`.
+   - Размер файла: `295854686` байт.
+
+6. Smoke-запуск собранного приложения:
+   - Запущен `output\Карта скважин.exe`, приложение стартовало и не завершилось с ошибкой в течение проверки.
+   - Рядом с `exe` создана рабочая папка `output\data` с `data.db`, `tiles.db`, `files` и `tiles`.
+   - После проверки процесс был остановлен.
+
+7. Smoke-проверка RAR-архива:
+   - Создан временный RAR с одной точкой и вложением через `C:\Program Files\WinRAR\Rar.exe`.
+   - Архив импортирован обратно через доступный `7z.exe`.
+   - Результат: `rar archive smoke ok`, точка и файл восстановлены корректно.
+
+## Примечания
+
+В логах PyInstaller остаются предупреждения по необязательным Qt 3D/PostgreSQL-плагинам и hidden import `sip`. Они не остановили сборку и не помешали smoke-запуску приложения.
+ZIP-архивы создаются без внешних программ. Для импорта RAR на проверочной машине доступен `7z.exe`; для экспорта RAR найден `C:\Program Files\WinRAR\Rar.exe`.

@@ -1,15 +1,27 @@
 import os
+import shutil
 import sqlite3
 import uuid
+from pathlib import Path
 
 from typing import Dict, List, Optional
 
-from config import DATA_DIR, FILE_DIR
+from config import DATA_DIR
+from gddf_archive import export_points_archive, is_archive_path, open_archive_payload
+from gddf import prepare_import_point, read_gddf_points, write_gddf_file
+from point_utils import (
+    clean_file_list,
+    normalize_color,
+    normalize_file_name,
+    point_identity_key,
+    safe_file_basename,
+)
 
 
 class DataManager:
     def __init__(self, data_path: Optional[str] = None):
-        self.data_path = data_path or DATA_DIR
+        self.data_path = Path(data_path or DATA_DIR)
+        self.file_dir = self.data_path / "files"
         self.db_path = os.path.join(self.data_path, "data.db")
         self.current_data: List[dict] = []
         self.ensure_database()
@@ -17,30 +29,49 @@ class DataManager:
 
     @staticmethod
     def _normalize_file_name(file_name: Optional[str]) -> Optional[str]:
-        if not file_name:
-            return None
-
-        normalized = str(file_name).strip()
-        if not normalized:
-            return None
-
-        if normalized.lower() in {"null", "none", "nan"}:
-            return None
-
-        return normalized
+        return normalize_file_name(file_name)
 
     def _clean_file_list(self, file_names: List[str]) -> List[str]:
-        cleaned: List[str] = []
-        for name in file_names or []:
-            normalized = self._normalize_file_name(name)
-            if normalized and normalized not in cleaned:
-                cleaned.append(normalized)
-        return cleaned
+        return clean_file_list(file_names)
+
+    @staticmethod
+    def _point_identity_key(point_data: dict):
+        return point_identity_key(point_data)
+
+    def _connect(self):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("PRAGMA busy_timeout = 5000")
+        return conn
+
+    def _point_from_row(self, row, attachments_map: Dict[str, List[str]]) -> dict:
+        file_names = attachments_map.get(row[0], [])
+        fallback_file = self._normalize_file_name(row[9])
+        if not file_names and fallback_file:
+            file_names = [fallback_file]
+
+        file_names = self._clean_file_list(file_names)
+        primary_file = fallback_file or (file_names[0] if file_names else "")
+
+        return {
+            "id": row[0],
+            "lat": row[1],
+            "lng": row[2],
+            "name": row[3],
+            "deep": row[4],
+            "filters": row[5],
+            "debit": row[6],
+            "comments": row[7],
+            "color": normalize_color(row[8]),
+            "fileName": primary_file,
+            "fileNames": file_names,
+        }
 
     def ensure_database(self) -> None:
         os.makedirs(self.data_path, exist_ok=True)
+        self.file_dir.mkdir(parents=True, exist_ok=True)
 
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -71,6 +102,13 @@ class DataManager:
             """
         )
 
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_points_name_nocase ON points(name COLLATE NOCASE)"
+        )
+        cursor.execute(
+            "CREATE INDEX IF NOT EXISTS idx_attachments_point_id ON attachments(point_id)"
+        )
+
         conn.commit()
         conn.close()
 
@@ -89,7 +127,7 @@ class DataManager:
                 point_data.get("filters"),
                 point_data.get("debit"),
                 point_data.get("comments"),
-                point_data.get("color", "#4361ee"),
+                normalize_color(point_data.get("color")),
                 self._normalize_file_name(point_data.get("fileName")) or "",
             ),
         )
@@ -117,7 +155,7 @@ class DataManager:
         return attachments_map
 
     def load_data(self) -> None:
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         cursor = conn.cursor()
 
         cursor.execute(
@@ -126,35 +164,12 @@ class DataManager:
         rows = cursor.fetchall()
 
         attachments_map = self._fetch_attachments_map(cursor)
-        self.current_data = []
-        for row in rows:
-            file_names = attachments_map.get(row[0], [])
-            fallback_file = self._normalize_file_name(row[9])
-            if not file_names and fallback_file:
-                file_names = [fallback_file]
-
-            file_names = self._clean_file_list(file_names)
-            primary_file = fallback_file or (file_names[0] if file_names else "")
-
-            point = {
-                "id": row[0],
-                "lat": row[1],
-                "lng": row[2],
-                "name": row[3],
-                "deep": row[4],
-                "filters": row[5],
-                "debit": row[6],
-                "comments": row[7],
-                "color": row[8] or "#4361ee",
-                "fileName": primary_file,
-                "fileNames": file_names,
-            }
-            self.current_data.append(point)
+        self.current_data = [self._point_from_row(row, attachments_map) for row in rows]
 
         conn.close()
 
     def save_data(self) -> None:
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         cursor = conn.cursor()
 
         cursor.execute("DELETE FROM points")
@@ -164,6 +179,7 @@ class DataManager:
                 point["id"] = str(uuid.uuid4())
             point["fileNames"] = self._clean_file_list(point.get("fileNames", []))
             point["fileName"] = (self._normalize_file_name(point.get("fileName")) or "")
+            point["color"] = normalize_color(point.get("color"))
             self._insert_point(cursor, point)
 
         conn.commit()
@@ -173,9 +189,10 @@ class DataManager:
         point_data["id"] = str(uuid.uuid4())
         point_data["fileNames"] = self._clean_file_list(point_data.get("fileNames", []))
         point_data["fileName"] = (self._normalize_file_name(point_data.get("fileName")) or "")
+        point_data["color"] = normalize_color(point_data.get("color"))
         self.current_data.append(point_data)
 
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         cursor = conn.cursor()
         self._insert_point(cursor, point_data)
         conn.commit()
@@ -204,16 +221,16 @@ class DataManager:
 
             if can_delete_file:
                 try:
-                    file_path = os.path.join(FILE_DIR, file_name)
-                    if os.path.exists(file_path):
-                        os.remove(file_path)
+                    file_path = self.file_dir / file_name
+                    if file_path.exists():
+                        file_path.unlink()
                         print(f"Файл '{file_path}' удален.")
                 except OSError as exc:
                     print(f"Ошибка при удалении файла: {exc}")
 
         self.current_data = [p for p in self.current_data if p.get("id") != point_id]
 
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         cursor = conn.cursor()
         cursor.execute("DELETE FROM attachments WHERE point_id = ?", (point_id,))
         cursor.execute("DELETE FROM points WHERE id = ?", (point_id,))
@@ -239,11 +256,14 @@ class DataManager:
             "id": point_id,
             "fileNames": normalized_files,
             "fileName": normalized_primary or (normalized_files[0] if normalized_files else ""),
+            "color": normalize_color(
+                updated_data.get("color", self.current_data[point_index].get("color"))
+            ),
         }
 
         self.current_data[point_index] = updated_point
 
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         cursor = conn.cursor()
         self._insert_point(cursor, updated_point)
         conn.commit()
@@ -252,60 +272,222 @@ class DataManager:
 
     def clear_all_points(self) -> None:
         self.current_data = []
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         cursor = conn.cursor()
         cursor.execute("DELETE FROM attachments")
         cursor.execute("DELETE FROM points")
         conn.commit()
         conn.close()
+        self._remove_all_attachment_files()
+
+    def _remove_all_attachment_files(self) -> None:
+        for file_path in self.file_dir.iterdir():
+            if not file_path.is_file():
+                continue
+
+            try:
+                file_path.unlink()
+            except OSError as exc:
+                print(f"Ошибка при удалении файла '{file_path}': {exc}")
 
     def update_points(self, points_data: List[dict]) -> None:
         self.current_data = points_data
         self.save_data()
 
+    def update_point_colors(self, color_updates: Dict[str, str]) -> int:
+        if not color_updates:
+            return 0
+
+        valid_updates = {}
+        for point in self.current_data:
+            point_id = point.get("id")
+            if point_id in color_updates:
+                color = normalize_color(color_updates[point_id])
+                point["color"] = color
+                valid_updates[point_id] = color
+
+        if valid_updates:
+            conn = self._connect()
+            cursor = conn.cursor()
+            cursor.executemany(
+                "UPDATE points SET color = ? WHERE id = ?",
+                [(color, point_id) for point_id, color in valid_updates.items()],
+            )
+            conn.commit()
+            conn.close()
+
+        return len(valid_updates)
+
+    def export_points(self, file_path: str) -> int:
+        return write_gddf_file(os.fspath(file_path), self.current_data)
+
+    def export_archive(self, file_path: str) -> dict:
+        return export_points_archive(file_path, self.current_data, self.file_dir)
+
+    def import_points(self, file_path: str) -> dict:
+        if is_archive_path(file_path):
+            return self.import_archive(file_path)
+
+        raw_points = read_gddf_points(os.fspath(file_path))
+        return self._import_raw_points(raw_points)
+
+    def import_archive(self, file_path: str) -> dict:
+        payload = open_archive_payload(file_path)
+        try:
+            return self._import_raw_points(payload.raw_points, payload.files_root)
+        finally:
+            payload.cleanup()
+
+    def _import_raw_points(
+        self,
+        raw_points: list[dict],
+        archive_files_root: Optional[Path] = None,
+    ) -> dict:
+        existing_ids = {
+            str(point.get("id"))
+            for point in self.current_data
+            if point.get("id") is not None
+        }
+        existing_keys = {
+            key
+            for key in (self._point_identity_key(point) for point in self.current_data)
+            if key is not None
+        }
+        imported_ids = set()
+        imported_keys = set()
+        imported_points: List[dict] = []
+        skipped = 0
+        invalid = 0
+        files_imported = 0
+        missing_files = 0
+        copied_files: Dict[str, str] = {}
+
+        for raw_point in raw_points:
+            point = prepare_import_point(raw_point)
+            if point is None:
+                invalid += 1
+                continue
+
+            point_id = point["id"]
+            point_key = self._point_identity_key(point)
+            is_duplicate = (
+                point_id in existing_ids
+                or point_id in imported_ids
+                or (point_key is not None and point_key in existing_keys)
+                or (point_key is not None and point_key in imported_keys)
+            )
+
+            if is_duplicate:
+                skipped += 1
+                continue
+
+            if archive_files_root is not None:
+                attachment_result = self._copy_archive_attachments(
+                    point, archive_files_root, copied_files
+                )
+                point["fileNames"] = attachment_result["file_names"]
+                point["fileName"] = (
+                    attachment_result["file_names"][0]
+                    if attachment_result["file_names"]
+                    else ""
+                )
+                files_imported += attachment_result["imported"]
+                missing_files += attachment_result["missing"]
+
+            imported_points.append(point)
+            imported_ids.add(point_id)
+            if point_key is not None:
+                imported_keys.add(point_key)
+
+        if imported_points:
+            conn = self._connect()
+            cursor = conn.cursor()
+            for point in imported_points:
+                self._insert_point(cursor, point)
+            conn.commit()
+            conn.close()
+            self.current_data.extend(imported_points)
+
+        return {
+            "total": len(raw_points),
+            "imported": len(imported_points),
+            "skipped": skipped,
+            "invalid": invalid,
+            "files_imported": files_imported,
+            "missing_files": missing_files,
+            "points": imported_points,
+        }
+
+    def _copy_archive_attachments(
+        self,
+        point: dict,
+        archive_files_root: Path,
+        copied_files: Dict[str, str],
+    ) -> dict:
+        imported = 0
+        missing = 0
+        local_file_names: list[str] = []
+
+        for raw_file_name in self._clean_file_list(point.get("fileNames", [])):
+            source_name = safe_file_basename(raw_file_name)
+            if not source_name:
+                missing += 1
+                continue
+
+            if source_name in copied_files:
+                local_name = copied_files[source_name]
+                if local_name not in local_file_names:
+                    local_file_names.append(local_name)
+                continue
+
+            source_path = archive_files_root / source_name
+            if not source_path.is_file():
+                missing += 1
+                continue
+
+            local_name = self._available_attachment_name(source_name)
+            shutil.copy2(source_path, self.file_dir / local_name)
+            copied_files[source_name] = local_name
+            imported += 1
+
+            if local_name not in local_file_names:
+                local_file_names.append(local_name)
+
+        return {
+            "file_names": local_file_names,
+            "imported": imported,
+            "missing": missing,
+        }
+
+    def _available_attachment_name(self, file_name: str) -> str:
+        safe_name = safe_file_basename(file_name) or f"file_{uuid.uuid4().hex[:8]}"
+        target = self.file_dir / safe_name
+        if not target.exists():
+            return safe_name
+
+        path = Path(safe_name)
+        while True:
+            candidate = f"{path.stem}_import_{uuid.uuid4().hex[:8]}{path.suffix}"
+            if not (self.file_dir / candidate).exists():
+                return candidate
+
     def search_points(self, query: Optional[str]) -> List[dict]:
         if not query:
             return self.current_data
 
-        conn = sqlite3.connect(self.db_path)
+        conn = self._connect()
         cursor = conn.cursor()
         cursor.execute(
             """SELECT id, lat, lng, name, deep, filters, debit, comments, color, fileName FROM points
-            WHERE LOWER(name) LIKE ?""",
-            (f"%{query.lower()}%",),
+            WHERE name LIKE ? COLLATE NOCASE""",
+            (f"%{query}%",),
         )
 
         rows = cursor.fetchall()
         attachments_map = self._get_attachments_for_ids(cursor, [row[0] for row in rows])
         conn.close()
 
-        results: List[dict] = []
-        for row in rows:
-            file_names = attachments_map.get(row[0], [])
-            fallback_file = self._normalize_file_name(row[9])
-            if not file_names and fallback_file:
-                file_names = [fallback_file]
-
-            file_names = self._clean_file_list(file_names)
-            primary_file = fallback_file or (file_names[0] if file_names else "")
-
-            results.append(
-                {
-                    "id": row[0],
-                    "lat": row[1],
-                    "lng": row[2],
-                    "name": row[3],
-                    "deep": row[4],
-                    "filters": row[5],
-                    "debit": row[6],
-                    "comments": row[7],
-                    "color": row[8] or "#4361ee",
-                    "fileName": primary_file,
-                    "fileNames": file_names,
-                }
-            )
-
-        return results
+        return [self._point_from_row(row, attachments_map) for row in rows]
 
     def _get_attachments_for_ids(
         self, cursor, point_ids: List[str]

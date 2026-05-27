@@ -45,6 +45,7 @@ def _ensure_pyinstaller_loaded():
 
 
 pyinstaller_run, collect_data_files = _ensure_pyinstaller_loaded()
+TOP_LEVEL_SIP_AVAILABLE = importlib.util.find_spec("sip") is not None
 
 try:
     import PyQt5
@@ -81,6 +82,8 @@ SPEC_DIR = OUTPUT_DIR
 ENTRY_POINT = BASE_DIR / "Карта скважин.py"
 DEFAULT_ICON_PATH = BASE_DIR / "html_templates" / "assets" / "ico.ico"
 ICON_ENV_VAR = "PYINSTALLER_ICON_PATH"
+BUILD_MODE_ENV_VAR = "PYINSTALLER_BUILD_MODE"
+APP_NAME = "Карта скважин"
 
 
 EXCLUDED_MODULES: list[str] = [
@@ -137,6 +140,9 @@ EXCLUDED_MODULES: list[str] = [
 HIDDEN_IMPORTS: list[str] = [
     "config",
     "data_manager",
+    "gddf",
+    "gddf_archive",
+    "point_utils",
     "map_app",
     "download_thread",
     "tile_manager",
@@ -185,6 +191,16 @@ def _resolve_icon_path() -> Path:
         raise SystemExit(f"Файл иконки не найден: {icon_path}")
 
     return icon_path
+
+
+def _resolve_build_mode() -> str:
+    mode = os.environ.get(BUILD_MODE_ENV_VAR, "onefile").strip().lower()
+    if mode not in {"onefile", "onedir"}:
+        raise SystemExit(
+            f"Неверный {BUILD_MODE_ENV_VAR}={mode!r}. Допустимые значения: onefile или onedir."
+        )
+
+    return mode
 
 
 @dataclass
@@ -532,20 +548,31 @@ if __name__ == "__main__":
 def build():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     BUILD_DIR.mkdir(parents=True, exist_ok=True)
+    build_mode = _resolve_build_mode()
 
-    dist_dir = OUTPUT_DIR / "Карта скважин"
-    if dist_dir.exists():
+    dist_dir = OUTPUT_DIR / APP_NAME
+    onefile_exe = OUTPUT_DIR / f"{APP_NAME}.exe"
+    cleanup_targets = [dist_dir]
+    if build_mode == "onefile":
+        cleanup_targets.append(onefile_exe)
+
+    for target in cleanup_targets:
+        if not target.exists():
+            continue
         try:
-            shutil.rmtree(dist_dir)
+            if target.is_dir():
+                shutil.rmtree(target)
+            else:
+                target.unlink()
         except OSError as exc:
             raise SystemExit(
                 "Не удалось удалить предыдущую сборку. Закройте запущенный exe "
-                "и повторите попытку (ошибка при очистке dist)."
+                "и повторите попытку (ошибка при очистке результата)."
             ) from exc
 
     # Чтобы избежать ошибок доступа при повторной сборке, удаляем старый exe,
     # если он остался запущенным или заблокированным антивирусом.
-    existing_exe = OUTPUT_DIR / "Карта скважин" / "Карта скважин.exe"
+    existing_exe = dist_dir / f"{APP_NAME}.exe"
     if existing_exe.exists():
         try:
             existing_exe.unlink()
@@ -582,9 +609,9 @@ def build():
         f"--icon={icon_path.as_posix()}",
         "--noconfirm",
         "--clean",
-        "--onedir",
+        f"--{build_mode}",
         "--windowed",
-        f"--name=Карта скважин",
+        f"--name={APP_NAME}",
         f"--distpath={OUTPUT_DIR}",
         f"--workpath={BUILD_DIR}",
         f"--specpath={SPEC_DIR}",
@@ -593,8 +620,10 @@ def build():
         "--hidden-import=PyQt5.QtWebEngine",  # гарантирует подтягивание webengine
         "--hidden-import=PyQt5.QtWebEngineCore",
         "--hidden-import=PyQt5.sip",
-        "--hidden-import=sip",
     ]
+
+    if TOP_LEVEL_SIP_AVAILABLE:
+        args.append("--hidden-import=sip")
 
     for module in EXCLUDED_MODULES:
         args.append(f"--exclude-module={module}")
@@ -612,12 +641,12 @@ def build():
     # файл содержит иконку, то принудительно переносим ресурс в итоговый
     # exe. Оборачиваем в проверку ОС, потому что CopyIcons доступна только
     # в Windows-окружении.
-    if os.name == "nt":  # pragma: no cover - исполняется в пользовательской среде
+    if build_mode == "onedir" and os.name == "nt":  # pragma: no cover - исполняется в пользовательской среде
         try:
             from PyInstaller.utils.win32.icon import CopyIcons  # type: ignore
 
-            build_exe = BUILD_DIR / "Карта скважин" / "Карта скважин.exe"
-            dist_exe = dist_dir / "Карта скважин.exe"
+            build_exe = BUILD_DIR / APP_NAME / f"{APP_NAME}.exe"
+            dist_exe = dist_dir / f"{APP_NAME}.exe"
 
             if build_exe.exists() and dist_exe.exists():
                 CopyIcons(str(build_exe), str(dist_exe))
@@ -625,9 +654,10 @@ def build():
             # Ошибка иконки не критична для запуска приложения.
             pass
 
-    # Дополнительная страховка: если PyInstaller не разложил WebEngine,
-    # продублируем файлы напрямую в dist.
-    _ensure_webengine_in_dist(layout, dist_dir)
+    # Дополнительная страховка нужна только для папочной сборки. В onefile
+    # PyInstaller распаковывает эти файлы во временный _MEIPASS при запуске.
+    if build_mode == "onedir":
+        _ensure_webengine_in_dist(layout, dist_dir)
 
     # Чистим вспомогательный entry-point, чтобы не оставлять временный
     # файл между сборками и не путать PyInstaller при следующем запуске.
