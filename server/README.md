@@ -6,6 +6,17 @@ Rust + Axum + SeaORM 2.0.4 + PostgreSQL. Сервер хранит точки, �
 
 Все команды выполняются из `server/`. Нужны Rust 1.97+ и PostgreSQL. Docker — альтернативный способ запустить PostgreSQL.
 
+## Структура кода
+
+- `src/lib.rs` — объявления модулей и публичные экспорты.
+- `src/app.rs` — состояние приложения, маршруты, авторизация и health check.
+- `src/handlers/points.rs`, `files.rs`, `tiles.rs`, `tilesets.rs` — обработчики соответствующих ресурсов API.
+- `src/models.rs` — общая модель точки, нормализация и проверка имён файлов.
+- `src/error.rs` — ошибки API и отображение ошибок ORM в HTTP-ответы.
+- `src/schema.rs` — создание схемы из SeaORM Entity-моделей.
+- `src/checksum.rs` — SHA-256 для содержимого и идентификаторов тайлов.
+- `src/entities.rs` — модели таблиц; `src/legacy.rs` — перенос прежних SQLite-баз.
+
 ## Запуск
 
 Создайте отдельную БД PostgreSQL и задайте строку подключения:
