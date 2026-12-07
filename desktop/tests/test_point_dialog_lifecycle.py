@@ -1,0 +1,85 @@
+import os
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+PACKAGE_ROOT = Path(__file__).resolve().parents[1] / "src" / "my_package"
+sys.path.insert(0, str(PACKAGE_ROOT))
+
+from PyQt5.QtCore import QCoreApplication, QEvent  # noqa: E402
+from PyQt5.QtWidgets import QApplication, QWidget  # noqa: E402
+from api_fixture import DataManager  # noqa: E402
+from dialog import DialogWindow  # noqa: E402
+from map_app import MapApp  # noqa: E402
+
+
+class BrowserStub(QWidget):
+    def __init__(self):
+        super().__init__()
+        self._page = Mock()
+        self._page.profile.return_value.httpUserAgent.return_value = "QtTestBrowser"
+        self.loadFinished = Mock()
+
+    def page(self):
+        return self._page
+
+
+class PointDialogLifecycleTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        # These tests cover native window lifecycle without loading browser pages or the network.
+        self.map_html = patch.object(MapApp, "load_map_html")
+        self.form_html = patch.object(DialogWindow, "load_template")
+        self.map_browser = patch("map_app.QWebEngineView", BrowserStub)
+        self.form_browser = patch("dialog.QWebEngineView", BrowserStub)
+        self.map_html.start()
+        self.form_html.start()
+        self.map_browser.start()
+        self.form_browser.start()
+        self.addCleanup(self.map_html.stop)
+        self.addCleanup(self.form_html.stop)
+        self.addCleanup(self.map_browser.stop)
+        self.addCleanup(self.form_browser.stop)
+        self.window = MapApp(DataManager(self.temp.name))
+        self.addCleanup(self.close_windows)
+        self.window.enable_add_point_mode()
+
+    def close_windows(self):
+        for widget in self.app.topLevelWidgets():
+            widget.close()
+        QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
+        self.app.processEvents()
+
+    def test_save_allows_next_point_form(self):
+        self.window.add_point(59.93, 30.34)
+        self.assertTrue(self.window.point_dialog_open)
+        self.window.process_point_data(59.93, 30.34, {"name": "First"})
+        self.assertFalse(self.window.point_dialog_open)
+        self.assertTrue(self.window.point_mode)
+
+        self.window.add_point(59.94, 30.35)
+        self.assertTrue(self.window.point_dialog_open)
+        self.assertTrue(self.window.dialog_window.isVisible())
+        self.window.process_point_data(59.94, 30.35, {"name": "Second"})
+        self.assertFalse(self.window.point_dialog_open)
+        self.assertEqual(len(self.window.data_manager.current_data), 2)
+
+    def test_cancel_closes_form_and_exits_add_mode(self):
+        self.window.add_point(59.93, 30.34)
+        self.window.dialog_window.close()
+        self.assertFalse(self.window.point_dialog_open)
+        self.assertFalse(self.window.point_mode)
+        self.assertEqual(self.window.data_manager.current_data, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

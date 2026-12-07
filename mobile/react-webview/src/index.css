@@ -1,0 +1,25 @@
+:root {
+  height: 100%;
+}
+
+html, body {
+    height: 100%;
+    margin: 0;
+}
+#root {
+    display: flex;
+}
+
+#container__MapView {  position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 0;
+}
+#container__Sidebar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    height: 100%;
+    z-index: 10;
+}

@@ -1,0 +1,19 @@
+[package]
+name = "intaract-map-server"
+version = "0.1.0"
+edition = "2024"
+default-run = "intaract-map-server"
+
+[dependencies]
+axum = "0.8"
+base64 = "0.22"
+sea-orm = { version = "=2.0.4", default-features = false, features = ["macros", "schema-sync", "runtime-tokio-rustls", "sqlx-postgres", "sqlx-sqlite", "with-json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"
