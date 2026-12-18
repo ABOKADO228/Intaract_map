@@ -1,0 +1,6 @@
+# Only Rust build inputs enter the build context. No .env, .local, databases or keys.
+**
+!Cargo.toml
+!Cargo.lock
+!src/
+!src/**

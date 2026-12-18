@@ -1,0 +1,48 @@
+name: intaract-map-deploy
+
+services:
+  server:
+    image: ${MAP_SERVER_IMAGE:-intaract-map-server:latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://map:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/intaract_map}
+      MAP_SERVER_BIND: 0.0.0.0:8080
+      MAP_SERVER_PASSWORD: ${MAP_SERVER_PASSWORD:?Set MAP_SERVER_PASSWORD in .env}
+      MAP_WEB_ORIGINS: ${MAP_WEB_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173}
+      MAP_AI_BASE_URL: ${MAP_AI_BASE_URL:-https://api.openai.com/v1}
+      MAP_AI_MODEL: ${MAP_AI_MODEL:-}
+    ports:
+      - "${MAP_PUBLISH_HOST:-127.0.0.1}:${MAP_PUBLISH_PORT:-8080}:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=256m,mode=1777
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    stop_grace_period: 20s
+
+  postgres:
+    image: postgres:18
+    environment:
+      POSTGRES_DB: intaract_map
+      POSTGRES_USER: map
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - deployment_postgres_data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U map -d intaract_map"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    restart: unless-stopped
+
+volumes:
+  deployment_postgres_data:
