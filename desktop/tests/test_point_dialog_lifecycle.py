@@ -80,6 +80,53 @@ class PointDialogLifecycleTest(unittest.TestCase):
         self.assertFalse(self.window.point_mode)
         self.assertEqual(self.window.data_manager.current_data, [])
 
+    def test_map_key_changes_immediately_without_switching_server_or_changing_points(self):
+        self.window.point_dialog_open = False
+        api = self.window.data_manager.api
+        before = list(self.window.data_manager.current_data)
+        values = {**self.window.client_settings, "carto_key": "new-map-key"}
+        dialog = Mock()
+        dialog.exec_.return_value = 1
+        dialog.settings = values
+        with patch("map_app.SettingsDialog", return_value=dialog):
+            self.window.open_settings()
+        self.assertIs(self.window.data_manager.api, api)
+        self.assertEqual(self.window.data_manager.current_data, before)
+        self.assertEqual(self.window.tile_manager.api_key, "new-map-key")
+        self.assertIn("key=new-map-key", self.window.online_basemap["url"])
+
+    def test_export_dialog_selects_legacy_archive(self):
+        manager = self.window.data_manager
+        path = str(Path(self.temp.name) / "old")
+        with patch("map_app.QFileDialog.getSaveFileName", return_value=(path, "Старый формат — data.db и файлы (*.zip *.rar)")), \
+             patch.object(manager, "export_archive", return_value={"exported": 2, "files_exported": 1}) as export, \
+             patch("map_app.QMessageBox.information"):
+            self.window.export_points()
+        export.assert_called_once_with(path + ".zip", legacy=True)
+
+    def test_export_dialog_selects_new_gddf_archive_without_extension(self):
+        manager = self.window.data_manager
+        path = str(Path(self.temp.name) / "new")
+        with patch("map_app.QFileDialog.getSaveFileName", return_value=(path, "GDDF — архив с точками и файлами (*.zip *.rar)")), \
+             patch.object(manager, "export_archive", return_value={"exported": 2, "files_exported": 1}) as export, \
+             patch("map_app.QMessageBox.information"):
+            self.window.export_points()
+        export.assert_called_once_with(path + ".zip", legacy=False)
+
+    def test_selected_format_overrides_extension_left_from_previous_selection(self):
+        manager = self.window.data_manager
+        path = str(Path(self.temp.name) / "points.zip")
+        with patch("map_app.QFileDialog.getSaveFileName", return_value=(path, "Geo Drilling Data Format - только точки (*.gddf)")), \
+             patch.object(manager, "export_points", return_value=2) as export, \
+             patch("map_app.QMessageBox.information"):
+            self.window.export_points()
+        export.assert_called_once_with(str(Path(path).with_suffix(".gddf")))
+        with patch("map_app.QFileDialog.getSaveFileName", return_value=(str(Path(path).with_suffix(".gddf")), "Старый формат — data.db и файлы (*.zip *.rar)")), \
+             patch.object(manager, "export_archive", return_value={"exported": 2}) as archive, \
+             patch("map_app.QMessageBox.information"):
+            self.window.export_points()
+        archive.assert_called_once_with(path, legacy=True)
+
 
 if __name__ == "__main__":
     unittest.main()

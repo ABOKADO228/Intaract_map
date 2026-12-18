@@ -4,7 +4,7 @@ import re
 import sys
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QUrl
+from PyQt5.QtCore import Qt, QUrl, QTimer
 from PyQt5.QtWebChannel import QWebChannel
 from PyQt5.QtWebEngineWidgets import QWebEngineView
 from PyQt5.QtWidgets import (
@@ -30,11 +30,16 @@ from PyQt5.QtWidgets import (
 
 from bridge import Bridge
 from api_client import ApiError
-from config import BASE_DIR, ONLINE_BASEMAP, RESOURCES_DIR
+from assistant_dialog import AssistantDialog
+from config import BASE_DIR, RESOURCES_DIR, CLIENT_SETTINGS, make_online_basemap
+from settings_dialog import SettingsDialog
 from dialog import DialogWindow
 from download_thread import DownloadThread
 from measurement_import import is_supported_measurement_file
-from tile_manager import TileManager
+from local_tiles import LocalTileManager as TileManager
+from sync_worker import SyncWorker
+from html_json import script_json
+from local_web_page import harden_view
 
 
 def _first_existing(paths):
@@ -147,12 +152,15 @@ _configure_webengine_resources()
 
 
 class MapApp(QMainWindow):
-    def __init__(self, data_manager):
+    def __init__(self, data_manager, settings=None):
         super().__init__()
         self.data_manager = data_manager
         self.points = data_manager.current_data
+        self.client_settings = settings or {**CLIENT_SETTINGS, "server_url": getattr(data_manager.api, "base_url", CLIENT_SETTINGS["server_url"]), "server_token": getattr(data_manager.api, "token", CLIENT_SETTINGS["server_token"])}
+        self.online_basemap = make_online_basemap(self.client_settings["carto_key"])
         self.point_mode = False
         self.tile_manager = TileManager(data_manager.data_path, api=data_manager.api)
+        self.tile_manager.api_key = self.client_settings["carto_key"]
         self.download_thread = None
         self.current_mode = "offline"
         self.current_bounds = None
@@ -164,9 +172,76 @@ class MapApp(QMainWindow):
         self.setup_ui()
         self.setup_web_channel()
         self.load_map_html()
+        self.sync_worker = None
+        self.closing_after_sync = False
+        if hasattr(type(data_manager.api), "sync"):
+            self.sync_button = QPushButton("Офлайн · изменения сохраняются на устройстве")
+            self.sync_button.clicked.connect(self.show_sync_status)
+            self.statusBar().addPermanentWidget(self.sync_button)
+            self.sync_timer = QTimer(self)
+            self.sync_timer.timeout.connect(self.start_sync)
+            self.sync_timer.start(15000)
+            QTimer.singleShot(0, self.start_sync)
+
+    def start_sync(self):
+        if self.sync_worker is not None:
+            return
+        self.sync_worker = SyncWorker(self.data_manager.api, self)
+        self.sync_worker.finished.connect(self.sync_finished)
+        self.sync_worker.start()
+
+    def sync_finished(self):
+        self.sync_worker.deleteLater()
+        self.sync_worker = None
+        api = self.data_manager.api
+        status = "На связи" if api.online else "Офлайн"
+        self.sync_button.setText(f"{status} · Ждут отправки: {api.pending_count} · Конфликты: {len(api.conflicts())}")
+        if not self.point_dialog_open:
+            self.data_manager.load_data()
+            updated = self.data_manager.current_data
+            if updated != self.points:
+                self.points = updated
+                self.map_view.page().runJavaScript("updatePoints(" + json.dumps(updated, ensure_ascii=False) + ");")
+        if self.closing_after_sync:
+            self.close()
+
+    def show_sync_status(self):
+        api = self.data_manager.api
+        conflicts = api.conflicts()
+        if conflicts:
+            change = conflicts[0]
+            box = QMessageBox(self)
+            box.setWindowTitle("Выберите версию точки")
+            def describe(point):
+                return f"{point.get('name') or 'Без названия'} · {point['lat']}, {point['lng']} · глубина {point.get('deep') or '—'}" if point else "Точка удалена"
+            box.setText("Точку изменили на другом устройстве.\n\nНа устройстве: " + describe(change["point"]) + "\nНа сервере: " + describe(change["conflict"]))
+            box.setDetailedText(json.dumps({"На устройстве":change["point"],"На сервере":change["conflict"]}, ensure_ascii=False, indent=2))
+            local = box.addButton("Оставить мою версию", QMessageBox.AcceptRole)
+            remote = box.addButton("Принять с сервера", QMessageBox.DestructiveRole)
+            box.addButton("Позже", QMessageBox.RejectRole)
+            box.exec_()
+            if box.clickedButton() in (local, remote):
+                api.resolve(change["point_id"], box.clickedButton() == local)
+                self.start_sync()
+        else:
+            QMessageBox.information(self, "Синхронизация", f"На устройстве сохранено точек: {len(api.list_points())}.\nЖдут отправки: {api.pending_count}.\nИзменения отправляются автоматически при восстановлении связи.\n\n" + api.error)
+            self.start_sync()
+
+    def closeEvent(self, event):
+        if getattr(self, "sync_worker", None) is not None:
+            self.closing_after_sync = True
+            self.sync_timer.stop()
+            self.sync_worker.requestInterruption()
+            self.statusBar().showMessage("Завершаем текущую синхронизацию. Локальные изменения сохранены.")
+            event.ignore()
+        elif self.download_thread and self.download_thread.isRunning():
+            self.statusBar().showMessage("Дождитесь завершения загрузки карты.")
+            event.ignore()
+        else:
+            super().closeEvent(event)
 
     def setup_ui(self):
-        self.setWindowTitle("Карта скважин - CartoDB Voyager (Офлайн режим)")
+        self.setWindowTitle("Карта скважин")
         self.resize(1200, 800)
         self.center_window()
 
@@ -177,6 +252,7 @@ class MapApp(QMainWindow):
         layout.setSpacing(5)
 
         self.map_view = QWebEngineView()
+        harden_view(self.map_view)
         profile = self.map_view.page().profile()
         user_agent = profile.httpUserAgent()
         if " IntaractMap/" not in user_agent:
@@ -186,7 +262,7 @@ class MapApp(QMainWindow):
         self.map_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         layout.addWidget(self.map_view, 1)
 
-        self.statusBar().showMessage("CartoDB Voyager - Готово (Офлайн режим)")
+        self.statusBar().showMessage("Карта - Готово (Офлайн режим)")
         self.setup_toolbar(layout)
 
     def center_window(self):
@@ -236,6 +312,8 @@ class MapApp(QMainWindow):
         self.btn_show_last_import.setToolTip(
             "Выделить и приблизить точки, добавленные последним импортом."
         )
+        self.btn_assistant = QPushButton("ИИ-помощник")
+        self.btn_assistant.clicked.connect(self.open_assistant)
 
         self.btn_download_map = QPushButton("Скачать офлайн-карту")
         self.btn_download_map.clicked.connect(self.download_offline_map)
@@ -243,11 +321,13 @@ class MapApp(QMainWindow):
         self.btn_download_visible = QPushButton("Скачать видимую область")
         self.btn_download_visible.clicked.connect(self.download_visible_area)
 
-        self.btn_offline_stats = QPushButton("Статистика офлайн-карт")
+        self.btn_offline_stats = QPushButton("Скачанные карты")
         self.btn_offline_stats.clicked.connect(self.show_offline_stats)
 
         self.btn_delete_area = QPushButton("Удалить область из кэша")
         self.btn_delete_area.clicked.connect(self.remove_offline_area)
+        self.btn_settings = QPushButton("Настройки карты")
+        self.btn_settings.clicked.connect(self.open_settings)
 
         point_buttons = [
             self.btn_add_point,
@@ -260,12 +340,14 @@ class MapApp(QMainWindow):
             self.btn_import_points,
             self.btn_import_measurements,
             self.btn_show_last_import,
+            self.btn_assistant,
         ]
         map_buttons = [
             self.btn_download_map,
             self.btn_download_visible,
             self.btn_offline_stats,
             self.btn_delete_area,
+            self.btn_settings,
         ]
 
         def button_style(background, hover, text="#ffffff", border=None):
@@ -337,6 +419,37 @@ QLabel {
         toolbar_layout.addLayout(map_tools_layout)
         layout.addWidget(toolbar)
 
+    def open_assistant(self):
+        dialog = AssistantDialog(self.data_manager.api, self, history_path=self.data_manager.data_path / "assistant_history.json")
+        dialog.points_added.connect(self._accept_assistant_points)
+        dialog.exec_()
+        dialog.deleteLater()
+
+    def open_settings(self):
+        if self.point_dialog_open or (self.download_thread and self.download_thread.isRunning()):
+            QMessageBox.information(self, "Настройки карты", "Завершите редактирование точки или загрузку карты перед изменением настроек.")
+            return
+        dialog = SettingsDialog(self.client_settings, self)
+        if dialog.exec_() == QDialog.Accepted:
+            changed_server = (dialog.settings["server_url"], dialog.settings["server_token"]) != (self.client_settings["server_url"], self.client_settings["server_token"])
+            self.client_settings = dialog.settings
+            self.online_basemap = make_online_basemap(dialog.settings["carto_key"])
+            self.tile_manager.api_key = dialog.settings["carto_key"]
+            self.load_map_html()
+            if changed_server:
+                QMessageBox.information(self, "Настройки сохранены", "Для подключения к выбранному серверу перезапустите приложение.")
+            else:
+                self.statusBar().showMessage("Настройки подключения сохранены.")
+
+    def _accept_assistant_points(self, points):
+        merged = {point["id"]: point for point in self.data_manager.current_data}
+        merged.update({point["id"]: point for point in points})
+        self.data_manager.current_data = list(merged.values())
+        self.points = self.data_manager.current_data
+        self.last_imported_point_ids = [point["id"] for point in points]
+        self.map_view.page().runJavaScript("updatePoints(" + json.dumps(self.points, ensure_ascii=False) + ");")
+        self.statusBar().showMessage(f"ИИ-помощник: сохранено {len(points)} точек")
+
     def remove_selected_points(self):
         self.map_view.page().runJavaScript("removeSelectedPoints();")
 
@@ -377,7 +490,8 @@ QLabel {
             "Экспорт данных",
             default_path,
             (
-                "Архив с точками и файлами (*.zip *.rar);;"
+                "GDDF — архив с точками и файлами (*.zip *.rar);;"
+                "Старый формат — data.db и файлы (*.zip *.rar);;"
                 "Geo Drilling Data Format - только точки (*.gddf);;"
                 "Все файлы (*)"
             ),
@@ -388,16 +502,21 @@ QLabel {
 
         export_path = Path(file_path)
         suffix = export_path.suffix.lower()
-        if suffix not in {".zip", ".rar", ".gddf"}:
-            if "GDDF" in selected_filter:
-                export_path = export_path.with_suffix(".gddf")
-            else:
+        legacy = "data.db" in selected_filter
+        if "только точки" in selected_filter:
+            export_path = export_path.with_suffix(".gddf")
+        elif legacy or "архив" in selected_filter.lower():
+            if suffix not in {".zip", ".rar"}:
                 export_path = export_path.with_suffix(".zip")
-            suffix = export_path.suffix.lower()
+        elif suffix not in {".zip", ".rar", ".gddf"}:
+            export_path = export_path.with_suffix(".zip")
+        suffix = export_path.suffix.lower()
 
         try:
             if suffix in {".zip", ".rar"}:
-                result = self.data_manager.export_archive(str(export_path))
+                result = self.data_manager.export_archive(
+                    str(export_path), legacy=legacy
+                )
                 message = (
                     f"Экспортировано точек: {result.get('exported', 0)}\n"
                     f"Добавлено файлов: {result.get('files_exported', 0)}\n"
@@ -643,6 +762,7 @@ QLabel {
         self.channel.registerObject("bridge", self.bridge)
         self.map_view.page().setWebChannel(self.channel)
         self.map_view.loadFinished.connect(self._ensure_js_channel)
+        self.map_view.loadFinished.connect(self.on_map_loaded)
 
     def load_map_html(self):
         try:
@@ -651,18 +771,17 @@ QLabel {
                 QMessageBox.critical(self, "Ошибка", "Не удалось загрузить шаблон карты")
                 return
 
-            points_json = json.dumps(self.points, ensure_ascii=False)
+            points_json = script_json(self.points)
             html_content = html_template.replace(
                 "/* {{POINTS_DATA}} */", f"var initialMarkerData = {points_json};"
             )
             html_content = html_content.replace(
                 "/* {{ONLINE_BASEMAP}} */",
-                f"window.onlineBasemap = {json.dumps(ONLINE_BASEMAP, ensure_ascii=False)};",
+                f"window.onlineBasemap = {script_json(self.online_basemap)}; var offlineVectorAvailable = {json.dumps(bool(self.tile_manager.packages))};",
             )
 
             base_url = QUrl.fromLocalFile(str(Path(RESOURCES_DIR).resolve()) + "/")
             self.map_view.setHtml(html_content, base_url)
-            self.map_view.loadFinished.connect(self.on_map_loaded)
 
         except Exception as exc:
             print(f"Ошибка загрузки карты: {exc}")
@@ -1012,7 +1131,7 @@ QLabel {
                 except ApiError as exc:
                     QMessageBox.warning(self, "Удаление точки", str(exc))
                     return
-                self.map_view.page().runJavaScript(f"removeMarker('{point_id}');")
+                self.map_view.page().runJavaScript(f"removeMarker({json.dumps(point_id)});")
                 self.statusBar().showMessage(f"Точка '{point['name']}' удалена")
 
     def clear_map(self):
@@ -1052,14 +1171,7 @@ QLabel {
             self.statusBar().showMessage("Ошибка при обновлении цветов маркеров")
 
     def download_offline_map(self):
-        if self.points:
-            lats = [p["lat"] for p in self.points]
-            lngs = [p["lng"] for p in self.points]
-            bounds = [min(lats), min(lngs), max(lats), max(lngs)]
-        else:
-            bounds = [59.8, 30.1, 60.1, 30.5]
-
-        self.show_download_dialog(bounds, "CartoDB Voyager - Моя офлайн карта")
+        self.download_visible_area()
 
     def download_visible_area(self):
         js_code = """
@@ -1093,159 +1205,23 @@ QLabel {
         self.map_view.page().runJavaScript(js_code, handle_bounds)
 
     def show_visible_area_dialog(self, bounds, current_zoom):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Скачать видимую область CartoDB Voyager")
-        dialog.setFixedSize(500, 450)
-        layout = QVBoxLayout(dialog)
-
-        info_group = QGroupBox("Информация о видимой области")
-        info_layout = QGridLayout(info_group)
-
-        info_layout.addWidget(QLabel("Текущий zoom:"), 0, 0)
-        info_layout.addWidget(QLabel(f"{current_zoom}"), 0, 1)
-
-        info_layout.addWidget(QLabel("Границы:"), 1, 0)
-        bounds_label = QLabel(
-            f"{bounds[0]:.4f}, {bounds[1]:.4f}, {bounds[2]:.4f}, {bounds[3]:.4f}"
-        )
-        bounds_label.setWordWrap(True)
-        info_layout.addWidget(bounds_label, 1, 1)
-
-        layout.addWidget(info_group)
-
-        zoom_group = QGroupBox("Выбор zoom слоев для скачивания")
-        zoom_layout = QGridLayout(zoom_group)
-
-        zoom_layout.addWidget(QLabel("Минимальный zoom:"), 0, 0)
-        min_zoom = QSpinBox()
-        min_zoom.setRange(0, 18)
-        min_zoom.setValue(max(0, current_zoom - 2))
-        zoom_layout.addWidget(min_zoom, 0, 1)
-
-        zoom_layout.addWidget(QLabel("Максимальный zoom:"), 1, 0)
-        max_zoom = QSpinBox()
-        max_zoom.setRange(0, 18)
-        max_zoom.setValue(min(18, current_zoom + 2))
-        zoom_layout.addWidget(max_zoom, 1, 1)
-
-        zoom_layout.addWidget(QLabel("Количество слоев:"), 2, 0)
-        zoom_count_label = QLabel(f"{max_zoom.value() - min_zoom.value() + 1}")
-        zoom_layout.addWidget(zoom_count_label, 2, 1)
-
-        zoom_layout.addWidget(QLabel("Выбранные zoom:"), 3, 0)
-        zoom_list_label = QLabel(self.get_zoom_list_text(min_zoom.value(), max_zoom.value()))
-        zoom_list_label.setWordWrap(True)
-        zoom_layout.addWidget(zoom_list_label, 3, 1)
-
-        layout.addWidget(zoom_group)
-
-        layout.addWidget(QLabel("Название области:"))
-        name_input = QLineEdit(
-            f"CartoDB Voyager - Видимая область (zoom {min_zoom.value()}-{max_zoom.value()})"
-        )
-        layout.addWidget(name_input)
-
-        estimated_size = self.tile_manager.estimate_download_size(
-            bounds, list(range(min_zoom.value(), max_zoom.value() + 1))
-        )
-        size_label = QLabel(f"Примерный размер: {estimated_size} МБ")
-        layout.addWidget(size_label)
-
-        def update_size():
-            zoom_levels = list(range(min_zoom.value(), max_zoom.value() + 1))
-            estimated = self.tile_manager.estimate_download_size(bounds, zoom_levels)
-            size_label.setText(f"Примерный размер: {estimated} МБ")
-            zoom_count_label.setText(f"{len(zoom_levels)}")
-            zoom_list_label.setText(self.get_zoom_list_text(min_zoom.value(), max_zoom.value()))
-            name_input.setText(
-                f"CartoDB Voyager - Видимая область (zoom {min_zoom.value()}-{max_zoom.value()})"
-            )
-
-        min_zoom.valueChanged.connect(update_size)
-        max_zoom.valueChanged.connect(update_size)
-
-        info_label = QLabel(
-            "Будут загружены тайлы для выбранных zoom уровней в пределах видимой области."
-        )
-        info_label.setStyleSheet("color: #666; font-size: 12px;")
-        layout.addWidget(info_label)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-
-        if dialog.exec_() == QDialog.Accepted:
-            zoom_levels = list(range(min_zoom.value(), max_zoom.value() + 1))
-            self.start_download(bounds, zoom_levels, name_input.text(), True)
-
-    def update_zoom_range(self, min_zoom, max_zoom):
-        if min_zoom.value() > max_zoom.value():
-            max_zoom.setValue(min_zoom.value())
-
-    def get_zoom_list_text(self, min_zoom, max_zoom):
-        if max_zoom - min_zoom <= 5:
-            return ", ".join(map(str, range(min_zoom, max_zoom + 1)))
-        return f"{min_zoom}-{max_zoom}"
+        self.show_download_dialog(bounds, "Моя область")
 
     def show_download_dialog(self, bounds, default_name):
-        dialog = QDialog(self)
-        dialog.setWindowTitle("Скачать офлайн-карту CartoDB Voyager")
-        dialog.setFixedSize(400, 350)
-        layout = QVBoxLayout(dialog)
-
-        layout.addWidget(QLabel("Область карты:"))
-        bounds_label = QLabel(
-            f"Границы: {bounds[0]:.4f}, {bounds[1]:.4f}, {bounds[2]:.4f}, {bounds[3]:.4f}"
-        )
-        layout.addWidget(bounds_label)
-
-        layout.addWidget(QLabel("Минимальный zoom:"))
-        min_zoom = QSpinBox()
-        min_zoom.setRange(0, 18)
-        min_zoom.setValue(10)
-        layout.addWidget(min_zoom)
-
-        layout.addWidget(QLabel("Максимальный zoom:"))
-        max_zoom = QSpinBox()
-        max_zoom.setRange(0, 18)
-        max_zoom.setValue(15)
-        layout.addWidget(max_zoom)
-
-        layout.addWidget(QLabel("Название области:"))
-        name_input = QLineEdit(default_name)
-        layout.addWidget(name_input)
-
-        estimated_size = self.tile_manager.estimate_download_size(
-            bounds, list(range(min_zoom.value(), max_zoom.value() + 1))
-        )
-        size_label = QLabel(f"Примерный размер: {estimated_size} МБ")
-        layout.addWidget(size_label)
-
-        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.accepted.connect(dialog.accept)
-        buttons.rejected.connect(dialog.reject)
-        layout.addWidget(buttons)
-
-        if dialog.exec_() == QDialog.Accepted:
-            zoom_levels = list(range(min_zoom.value(), max_zoom.value() + 1))
-            self.start_download(bounds, zoom_levels, name_input.text(), False)
+        name, ok = QInputDialog.getText(self, "Скачать карту на устройство", "Название области (улицы, здания и подписи сохранятся для работы без интернета):", text=default_name)
+        if ok and name.strip():
+            self.start_download(bounds, list(range(15)), name.strip(), True)
 
     def start_download(self, bounds, zoom_levels, name, is_visible_area):
-        if not self.tile_manager.api_key:
-            QMessageBox.information(
-                self,
-                "Загрузка офлайн-карт",
-                "Для загрузки новых карт CARTO задайте CARTO_API_KEY перед запуском. "
-                "Уже сохранённые офлайн-карты доступны без ключа.",
-            )
+        if self.download_thread and self.download_thread.isRunning():
+            QMessageBox.information(self, "Загрузка карты", "Дождитесь завершения текущей загрузки.")
             return
 
         progress_dialog = QDialog(self)
         if is_visible_area:
-            progress_dialog.setWindowTitle("Загрузка видимой области CartoDB Voyager")
+            progress_dialog.setWindowTitle("Загрузка видимой области Карта")
         else:
-            progress_dialog.setWindowTitle("Загрузка офлайн-карты CartoDB Voyager")
+            progress_dialog.setWindowTitle("Загрузка офлайн-карты Карта")
 
         progress_dialog.setFixedSize(400, 150)
         progress_layout = QVBoxLayout(progress_dialog)
@@ -1256,7 +1232,7 @@ QLabel {
             )
         else:
             progress_label = QLabel(
-                f"Загрузка тайлов CartoDB Voyager ({len(zoom_levels)} zoom слоев)..."
+                f"Загрузка тайлов Карта ({len(zoom_levels)} zoom слоев)..."
             )
         progress_layout.addWidget(progress_label)
 
@@ -1312,6 +1288,7 @@ QLabel {
         progress_dialog.close()
 
         if tiles_downloaded > 0:
+            self.map_view.page().runJavaScript("offlineVectorAvailable = true; if (currentMode === 'offline') { currentMode = null; switchToOfflineLayer(); }")
             if is_visible_area:
                 message = (
                     f"Загружено {tiles_downloaded} тайлов видимой области "
@@ -1319,7 +1296,7 @@ QLabel {
                 )
             else:
                 message = (
-                    f"Загружено {tiles_downloaded} тайлов CartoDB Voyager "
+                    f"Загружено {tiles_downloaded} тайлов Карта "
                     f"({len(zoom_levels)} zoom слоев)"
                 )
 
@@ -1333,32 +1310,15 @@ QLabel {
             )
 
     def show_offline_stats(self):
-        try:
-            stats = self.tile_manager.get_stats()
-        except ApiError as exc:
-            QMessageBox.warning(self, "Статистика карты", str(exc))
-            return
-
-        stats_text = """
-        CartoDB Voyager - Офлайн карты:
-        Всего тайлов: {total_tiles}
-        Областей: {tileset_count}
-        Размер кэша: {total_size} MB
-
-        Доступные области:
-        """.format(
-            total_tiles=stats["total_tiles"],
-            tileset_count=len(stats["tilesets"]),
-            total_size=stats["total_size_mb"],
-        )
-
-        for name, info in stats["tilesets"].items():
-            stats_text += f"\n- {name}: zoom {info['min_zoom']}-{info['max_zoom']}"
-
+        stats = self.tile_manager.get_stats()
         if not stats["tilesets"]:
-            stats_text += "\nНет сохраненных областей"
-
-        QMessageBox.information(self, "Статистика офлайн-карт CartoDB Voyager", stats_text)
+            QMessageBox.information(self, "Скачанные карты", "Нет скачанных областей. Приблизьте нужный участок и нажмите «Скачать офлайн-карту».")
+            return
+        name, ok = QInputDialog.getItem(self, "Карты на устройстве", f"Сохранено областей: {len(stats['tilesets'])}, {stats['total_size_mb']} МБ. Выберите область для просмотра:", sorted(stats["tilesets"]), 0, False)
+        if ok and name:
+            b = stats["tilesets"][name]["bounds"]
+            bounds = json.dumps([[b[0], b[1]], [b[2], b[3]]])
+            self.map_view.page().runJavaScript("currentMode = null; switchToOfflineLayer(); map.fitBounds(" + bounds + ");")
 
     def remove_offline_area(self):
         if not self.tile_manager.offline_tilesets:
@@ -1381,7 +1341,7 @@ QLabel {
         reply = QMessageBox.question(
             self,
             "Подтверждение",
-            f"Удалить область '{area_name}' из офлайн-кэша CartoDB Voyager?",
+            f"Удалить область '{area_name}' из офлайн-кэша Карта?",
             QMessageBox.Yes | QMessageBox.No,
         )
 
@@ -1417,9 +1377,9 @@ QLabel {
     def force_offline_mode(self):
         self.current_mode = "offline"
         self.map_view.page().runJavaScript("switchToOfflineLayer();")
-        self.statusBar().showMessage("CartoDB Voyager - Офлайн режим активирован")
+        self.statusBar().showMessage("Карта - Офлайн режим активирован")
 
     def force_online_mode(self):
         self.current_mode = "online"
         self.map_view.page().runJavaScript("switchToOnlineLayer();")
-        self.statusBar().showMessage(f"{ONLINE_BASEMAP['name']} - Онлайн режим активирован")
+        self.statusBar().showMessage(f"{self.online_basemap['name']} - Онлайн режим активирован")

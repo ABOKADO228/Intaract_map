@@ -428,16 +428,10 @@ if (currentLayer) {
 }
 
 // Создаем офлайн-слой с CartoDB Voyager URL pattern
-currentLayer = new OfflineTileLayer({
-    attribution: 'CartoDB Voyager | Офлайн тайлы из кэша',
-    minZoom: 0,
-    maxZoom: 20
-});
-
-// Переопределяем метод получения URL для CartoDB
-currentLayer.getTileUrl = function(coords) {
-    return getCartoDBTileUrl(coords);
-};
+currentLayer = offlineVectorAvailable ? IntaractOffline.createOfflineLayer(function(key) {
+    return new Promise(function(resolve) { getBridge().getVectorTile(key, resolve); });
+}) : new OfflineTileLayer({ attribution: 'Карта на устройстве · © OpenStreetMap · CARTO', minZoom: 0, maxZoom: 20 });
+if (!offlineVectorAvailable) currentLayer.getTileUrl = function(coords) { return getCartoDBTileUrl(coords); };
 
 currentLayer.addTo(map);
 currentMode = 'offline';
@@ -501,7 +495,7 @@ if (currentMode === 'online') {
     var offlineReason = connectivityState.lastChecked === 0
         ? 'Проверка соединения...'
         : (connectivityState.isOnline ? 'Принудительно выбран офлайн режим' : 'Нет подключения к интернету');
-    statusElement.innerHTML = '○ CartoDB Voyager - Офлайн режим (' + offlineReason + ')';
+    statusElement.innerHTML = '○ Карта на устройстве (' + offlineReason + ')';
     statusElement.className = 'offline-status offline';
 }
 }
@@ -1448,3 +1442,5 @@ if (!searchContainer.contains(e.target)) {
 
 // Инициализация карты
 initPoints();
+
+function updatePoints(points) { clearMarkers(); enqueueMarkers(points); }

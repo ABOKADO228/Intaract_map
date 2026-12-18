@@ -2,32 +2,7 @@ import os
 import sys
 from pathlib import Path
 from urllib.parse import urlencode
-
-
-API_URL = os.environ.get("MAP_API_URL", "http://127.0.0.1:8080").rstrip("/")
-API_TOKEN = os.environ.get("MAP_API_TOKEN", "")
-
-CARTO_API_KEY = os.environ.get("CARTO_API_KEY", "").strip()
-ONLINE_BASEMAP = {
-    "name": "OpenStreetMap",
-    "url": "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-    "options": {
-        "attribution": '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-        "minZoom": 0,
-        "maxZoom": 18,
-    },
-}
-if CARTO_API_KEY:
-    ONLINE_BASEMAP = {
-        "name": "CartoDB Voyager",
-        "url": "https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?"
-        + urlencode({"key": CARTO_API_KEY}),
-        "options": {
-            **ONLINE_BASEMAP["options"],
-            "attribution": ONLINE_BASEMAP["options"]["attribution"]
-            + ' &copy; <a href="https://carto.com/attributions">CARTO</a>',
-        },
-    }
+from client_settings import load_settings
 
 
 def _resource_base() -> Path:
@@ -65,3 +40,20 @@ RESOURCES_DIR = BASE_DIR / "html_templates"
 
 for directory in (DATA_DIR, FILE_DIR):
     Path(directory).mkdir(parents=True, exist_ok=True)
+
+SETTINGS_PATH = DATA_DIR / "client_settings.json"
+CLIENT_SETTINGS = load_settings(SETTINGS_PATH)
+API_URL = CLIENT_SETTINGS["server_url"]
+API_TOKEN = CLIENT_SETTINGS["server_token"]
+CARTO_API_KEY = CLIENT_SETTINGS["carto_key"]
+
+
+def make_online_basemap(api_key):
+    attribution = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+    return {"name": "CartoDB Voyager" if api_key else "OpenStreetMap",
+            "url": ("https://basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?" + urlencode({"key": api_key})) if api_key else "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+            "options": {"attribution": attribution + (' &copy; <a href="https://carto.com/attributions">CARTO</a>' if api_key else ""),
+                        "minZoom": 0, "maxZoom": 18}}
+
+
+ONLINE_BASEMAP = make_online_basemap(CARTO_API_KEY)

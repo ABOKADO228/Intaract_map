@@ -2,12 +2,13 @@ import os
 import shutil
 import uuid
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from typing import Dict, List, Optional
 
 from config import DATA_DIR
 from api_client import ApiClient
-from gddf_archive import export_points_archive, is_archive_path, open_archive_payload
+from gddf_archive import export_legacy_archive, export_points_archive, is_archive_path, open_archive_payload
 from gddf import prepare_import_point, read_gddf_points, write_gddf_file
 from measurement_import import (
     GeocodeResult,
@@ -91,8 +92,13 @@ class DataManager:
         point = next((p for p in self.current_data if p.get("id") == point_id), None)
         if point is None:
             return
-        self.api.delete_point(point_id)
+        if hasattr(type(self.api), "delete_point_from"):
+            self.api.delete_point_from(point_id, point)
+        else:
+            self.api.delete_point(point_id)
         self.current_data = [p for p in self.current_data if p.get("id") != point_id]
+        if getattr(type(self.api), 'retains_local_files', False):
+            return  # Keep attachments for a conflict/retry or an in-flight operation.
         for name in point.get("fileNames", []):
             if not any(name in p.get("fileNames", []) for p in self.current_data):
                 path = self.file_dir / name
@@ -104,13 +110,18 @@ class DataManager:
         if index is None:
             return False
         point = self._upload_attachments({**self.current_data[index], **updated_data, "id": point_id})
-        saved = self.api.update_point(point)
+        if hasattr(type(self.api), "update_point_from"):
+            saved = self.api.update_point_from(point, self.current_data[index])
+        else:
+            saved = self.api.update_point(point)
         self.current_data[index] = saved
         return True
 
     def clear_all_points(self) -> None:
         self.api.clear_points()
         self.current_data = []
+        if getattr(type(self.api), 'retains_local_files', False):
+            return
         for path in self.file_dir.iterdir():
             if path.is_file():
                 path.unlink()
@@ -125,12 +136,24 @@ class DataManager:
         self.load_data()
         return write_gddf_file(os.fspath(file_path), self.current_data)
 
-    def export_archive(self, file_path: str) -> dict:
+    def export_archive(self, file_path: str, *, legacy: bool = False) -> dict:
+        if legacy:
+            bundle = self.api.export_legacy_archive()
+            result = export_legacy_archive(file_path, bundle)
+            result["exported"] = bundle["points_count"]
+            return result
         self.load_data()
-        for point in self.current_data:
-            for name in point.get("fileNames", []):
-                self.ensure_attachment(name)
-        return export_points_archive(file_path, self.current_data, self.file_dir)
+        # Export the current server bytes, even if this computer has an older cached file.
+        with TemporaryDirectory() as directory:
+            files_root = Path(directory)
+            names = {name for point in self.current_data for name in point.get("fileNames", [])}
+            for name in names:
+                if safe_file_basename(name) != name:
+                    raise ValueError("Invalid attachment name")
+                data = self.api.download_file(name)
+                if data is not None:
+                    (files_root / name).write_bytes(data)
+            return export_points_archive(file_path, self.current_data, files_root)
 
     def import_points(self, file_path: str) -> dict:
         if is_archive_path(file_path):
@@ -142,6 +165,12 @@ class DataManager:
     def import_archive(self, file_path: str) -> dict:
         payload = open_archive_payload(file_path)
         try:
+            if payload.database_path is not None:
+                files = {path.name: path.read_bytes() for path in payload.files_root.glob("*")
+                         if path.is_file()}
+                result = self.api.import_legacy_archive(payload.database_path.read_bytes(), files)
+                self.load_data()
+                return result
             return self._import_raw_points(payload.raw_points, payload.files_root)
         finally:
             payload.cleanup()

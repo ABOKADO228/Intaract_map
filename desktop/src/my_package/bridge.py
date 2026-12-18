@@ -96,6 +96,14 @@ class Bridge(QObject):
             )
 
     @pyqtSlot(str, result=str)
+    def getVectorTile(self, key):
+        try:
+            return self.parent.tile_manager.get_vector_tile(key)
+        except (OSError, ValueError, KeyError):
+            self.parent.statusBar().showMessage('Не удалось прочитать скачанную карту. Скачайте эту область повторно.')
+            return ''
+
+    @pyqtSlot(str, result=str)
     def getTile(self, url):
         try:
             result = self.parent.tile_manager.get_tile_data_url(url)

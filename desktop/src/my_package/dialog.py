@@ -1,6 +1,8 @@
 import base64
 import binascii
 import json
+from html_json import script_json
+from local_web_page import harden_view
 import os
 import uuid
 from pathlib import Path
@@ -76,6 +78,7 @@ class DialogWindow(QMainWindow):
         layout.setSpacing(5)
 
         self.form = QWebEngineView()
+        harden_view(self.form)
         self.form.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
 
         layout.addWidget(self.form, 1)
@@ -95,7 +98,7 @@ class DialogWindow(QMainWindow):
             return
 
         initial_json = (
-            "null" if self.initial_data is None else json.dumps(self.initial_data, ensure_ascii=False)
+            script_json(self.initial_data)
         )
         html_with_data = html_template.replace(
             "<!-- {{INITIAL_DATA}} -->",

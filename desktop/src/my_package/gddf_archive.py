@@ -1,5 +1,6 @@
-"""Архивный импорт и экспорт GDDF с прикрепленными файлами."""
+"""ZIP/RAR interchange: GDDF or a server-generated legacy data.db, plus files."""
 
+import base64
 import json
 import os
 import shutil
@@ -29,6 +30,7 @@ class ArchivePayload:
     raw_points: list[dict]
     files_root: Path
     temp_dir: TemporaryDirectory
+    database_path: Path | None = None
 
     def cleanup(self) -> None:
         self.temp_dir.cleanup()
@@ -54,10 +56,7 @@ def export_points_archive(
         bundle_dir = Path(temp_dir_name) / "bundle"
         manifest = _prepare_bundle(bundle_dir, points, Path(source_file_dir))
 
-        if suffix == ".zip":
-            _write_zip(export_path, bundle_dir)
-        else:
-            _write_rar(export_path, bundle_dir)
+        _write_bundle(export_path, bundle_dir)
 
     return {
         "exported": manifest["pointsCount"],
@@ -65,6 +64,24 @@ def export_points_archive(
         "missing_files": len(manifest["missingFiles"]),
         "path": str(export_path),
     }
+
+
+def export_legacy_archive(file_path: os.PathLike | str, bundle: dict) -> dict:
+    export_path = Path(file_path).resolve()
+    if export_path.suffix.lower() not in SUPPORTED_ARCHIVE_SUFFIXES:
+        raise ValueError("Поддерживаются архивы .zip и .rar.")
+    export_path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "data.db").write_bytes(base64.b64decode(bundle["database"], validate=True))
+        files_dir = root / FILES_DIR_NAME
+        files_dir.mkdir()
+        for name, encoded in bundle["files"].items():
+            if _is_unsafe_archive_name(name) or safe_file_basename(name) != name:
+                raise ValueError(f"Небезопасное имя вложения: {name}")
+            (files_dir / name).write_bytes(base64.b64decode(encoded, validate=True))
+        _write_bundle(export_path, root)
+    return {"files_exported": len(bundle["files"]), "missing_files": 0, "path": str(export_path)}
 
 
 def open_archive_payload(file_path: os.PathLike | str) -> ArchivePayload:
@@ -83,9 +100,12 @@ def open_archive_payload(file_path: os.PathLike | str) -> ArchivePayload:
         else:
             _extract_rar(archive_path, extract_dir)
 
-        points_file = _find_points_file(extract_dir)
-        raw_points = read_gddf_points(str(points_file))
+        points_file = _find_payload_file(extract_dir)
         files_root = _find_files_root(points_file, extract_dir)
+        if points_file.name == "data.db":
+            return ArchivePayload(raw_points=[], files_root=files_root,
+                                  temp_dir=temp_dir, database_path=points_file)
+        raw_points = read_gddf_points(str(points_file))
         return ArchivePayload(raw_points=raw_points, files_root=files_root, temp_dir=temp_dir)
     except Exception:
         temp_dir.cleanup()
@@ -193,6 +213,18 @@ def _unique_file_name(file_name: str, used_names: set[str]) -> str:
     return candidate
 
 
+def _write_bundle(export_path: Path, bundle_dir: Path) -> None:
+    # Replace the destination only after a complete archive has been written.
+    export_path = export_path.resolve()
+    with TemporaryDirectory(dir=export_path.parent) as directory:
+        staged = Path(directory) / ("export" + export_path.suffix.lower())
+        if staged.suffix == ".zip":
+            _write_zip(staged, bundle_dir)
+        else:
+            _write_rar(staged, bundle_dir)
+        os.replace(staged, export_path)
+
+
 def _write_zip(export_path: Path, bundle_dir: Path) -> None:
     with zipfile.ZipFile(export_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         for file_path in _iter_bundle_files(bundle_dir):
@@ -210,10 +242,8 @@ def _write_rar(export_path: Path, bundle_dir: Path) -> None:
     if export_path.exists():
         export_path.unlink()
 
-    args = [str(rar_exe), "a", "-r", "-ep1", str(export_path), POINTS_FILE_NAME]
-    if (bundle_dir / FILES_DIR_NAME).exists():
-        args.append(FILES_DIR_NAME)
-    args.append(MANIFEST_FILE_NAME)
+    args = [str(rar_exe), "a", "-r", "-ep1", str(export_path.resolve())]
+    args.extend(path.name for path in sorted(bundle_dir.iterdir()))
 
     _run_archive_tool(args, bundle_dir, "Не удалось создать RAR-архив.")
 
@@ -240,6 +270,17 @@ def _extract_zip(archive_path: Path, target_dir: Path) -> None:
 def _extract_rar(archive_path: Path, target_dir: Path) -> None:
     seven_zip = _find_7z()
     if seven_zip is not None:
+        listing = _run_archive_tool(
+            [str(seven_zip), "l", "-slt", "-ba", "-sccUTF-8", str(archive_path)],
+            None, "Не удалось прочитать список файлов RAR.",
+        )
+        for line in listing.splitlines():
+            key, separator, value = line.partition(" = ")
+            if separator and key == "Path" and _is_unsafe_archive_name(value):
+                raise ValueError(f"Небезопасный путь в архиве: {value}")
+            if separator and ((key in {"Symbolic Link", "Hard Link"} and value)
+                              or (key == "Attributes" and value and value.split()[-1].startswith("l"))):
+                raise ValueError("Ссылки внутри RAR не поддерживаются.")
         _run_archive_tool(
             [str(seven_zip), "x", "-y", f"-o{target_dir}", str(archive_path)],
             None,
@@ -249,6 +290,12 @@ def _extract_rar(archive_path: Path, target_dir: Path) -> None:
 
     unrar = _find_command(["unrar"])
     if unrar is not None:
+        listing = _run_archive_tool(
+            [str(unrar), "lb", str(archive_path)], None,
+            "Не удалось прочитать список файлов RAR.",
+        )
+        if any(_is_unsafe_archive_name(name) for name in listing.splitlines()):
+            raise ValueError("Небезопасный путь в RAR-архиве.")
         _run_archive_tool(
             [str(unrar), "x", "-y", str(archive_path), str(target_dir)],
             None,
@@ -262,16 +309,15 @@ def _extract_rar(archive_path: Path, target_dir: Path) -> None:
     )
 
 
-def _find_points_file(extract_dir: Path) -> Path:
-    direct = extract_dir / POINTS_FILE_NAME
-    if direct.is_file():
-        return direct
-
-    candidates = sorted(extract_dir.rglob("*.gddf"))
-    if candidates:
+def _find_payload_file(extract_dir: Path) -> Path:
+    candidates = sorted(path for path in extract_dir.rglob("*") if path.is_file()
+                        and (path.name == "data.db" or path.suffix.lower() == ".gddf")
+                        and FILES_DIR_NAME not in path.relative_to(extract_dir).parent.parts)
+    if len(candidates) == 1:
         return candidates[0]
-
-    raise ValueError("В архиве не найден файл points.gddf.")
+    if candidates:
+        raise ValueError("В архиве несколько баз/GDDF. Оставьте один data.db или points.gddf.")
+    raise ValueError("В архиве не найден points.gddf или data.db.")
 
 
 def _find_files_root(points_file: Path, extract_dir: Path) -> Path:
@@ -287,6 +333,7 @@ def _find_files_root(points_file: Path, extract_dir: Path) -> Path:
 
 
 def _is_unsafe_archive_name(member_name: str) -> bool:
+    member_name = member_name.replace("\\", "/")
     parts = [part for part in member_name.split("/") if part]
     if not parts:
         return False
@@ -294,12 +341,12 @@ def _is_unsafe_archive_name(member_name: str) -> bool:
     return (
         member_name.startswith("/")
         or member_name.startswith("\\")
-        or ":" in parts[0]
+        or any(":" in part for part in parts)
         or any(part == ".." for part in parts)
     )
 
 
-def _run_archive_tool(args: list[str], cwd: Path | None, message: str) -> None:
+def _run_archive_tool(args: list[str], cwd: Path | None, message: str) -> str:
     result = subprocess.run(
         args,
         cwd=os.fspath(cwd) if cwd else None,
@@ -312,6 +359,7 @@ def _run_archive_tool(args: list[str], cwd: Path | None, message: str) -> None:
     if result.returncode != 0:
         detail = (result.stderr or result.stdout or "").strip()
         raise ValueError(f"{message}\n{detail}".strip())
+    return result.stdout
 
 
 def _find_7z() -> Path | None:

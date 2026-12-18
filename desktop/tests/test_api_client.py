@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import requests
+import base64
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/my_package"))
 from api_client import ApiClient, ApiError
@@ -12,6 +13,12 @@ from data_manager import DataManager
 
 
 class ApiClientTest(unittest.TestCase):
+    def test_successful_http_response_with_invalid_json_is_an_explicit_api_error(self):
+        response = Mock(ok=True,status_code=200)
+        response.json.side_effect = ValueError('bad JSON')
+        with patch('api_client.requests.request',return_value=response):
+            with self.assertRaisesRegex(ApiError,'некорректный ответ'):
+                ApiClient('http://localhost:8080',token='test').list_points()
     def test_connection_failure_is_explicit_without_local_database(self):
         with tempfile.TemporaryDirectory() as directory:
             with patch("api_client.requests.request", side_effect=requests.ConnectionError):
@@ -34,4 +41,22 @@ class ApiClientTest(unittest.TestCase):
         with patch("api_client.requests.request", return_value=response) as request:
             self.assertEqual(ApiClient("http://localhost:8080", token="test").download_file("file name.txt"), b"attachment")
         self.assertEqual(request.call_args.args, ("GET", "http://localhost:8080/files/file%20name.txt"))
-        self.assertEqual(request.call_args.kwargs["headers"], {"Authorization": "Bearer test"})
+        self.assertEqual(request.call_args.kwargs["headers"], {"Authorization": "Basic bWFwOnRlc3Q="})
+
+    def test_password_is_required_and_unicode_is_encoded_without_redirects(self):
+        with patch("api_client.requests.request") as request:
+            with self.assertRaisesRegex(ApiError, "пароль сервера"):
+                ApiClient("http://localhost:8080", token=" ").list_points()
+            request.assert_not_called()
+        response = Mock(ok=True, status_code=200)
+        response.json.return_value = []
+        with patch("api_client.requests.request", return_value=response) as request:
+            ApiClient("https://map.example", token="пароль: с пробелами 🔑").list_points()
+        encoded = request.call_args.kwargs["headers"]["Authorization"].split(" ", 1)[1]
+        self.assertEqual(base64.b64decode(encoded).decode("utf-8"), "map:пароль: с пробелами 🔑")
+        self.assertFalse(request.call_args.kwargs["allow_redirects"])
+
+    def test_incorrect_password_has_clear_error(self):
+        with patch("api_client.requests.request", return_value=Mock(status_code=401)):
+            with self.assertRaisesRegex(ApiError, "Неверный пароль сервера"):
+                ApiClient("http://localhost:8080", token="wrong").list_points()

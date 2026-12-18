@@ -221,6 +221,9 @@ if not setup_qt_webengine():
     print("Failed to setup Qt WebEngine paths!")
     sys.exit(1)
 
+from qt_runtime import initialize_qt
+initialize_qt()
+
 try:
     from PyQt5.QtWidgets import QApplication
 except ImportError as exc:
@@ -228,9 +231,11 @@ except ImportError as exc:
     print("Make sure PyQt5 and PyQtWebEngine are installed in your virtual environment!")
     sys.exit(1)
 
-from config import DATA_DIR, RESOURCES_DIR  # noqa: E402
+from config import DATA_DIR, RESOURCES_DIR, CLIENT_SETTINGS  # noqa: E402
+from client_settings import server_cache_dir  # noqa: E402
+from settings_dialog import SettingsDialog  # noqa: E402
 from data_manager import DataManager  # noqa: E402
-from api_client import ApiError  # noqa: E402
+from api_client import ApiClient, ApiError  # noqa: E402
 from map_app import MapApp  # noqa: E402
 
 
@@ -250,13 +255,22 @@ def ensure_offline_assets():
 def main():
     ensure_offline_assets()
     app = QApplication(sys.argv)
-    try:
-        data_manager = DataManager(DATA_DIR)
-        window = MapApp(data_manager)
-    except ApiError as exc:
-        from PyQt5.QtWidgets import QMessageBox
-        QMessageBox.critical(None, "Подключение к серверу карты", str(exc))
-        return 1
+    settings = dict(CLIENT_SETTINGS)
+    while True:
+        try:
+            from offline_api import OfflineApi
+            directory = server_cache_dir(DATA_DIR, settings["server_url"])
+            api = OfflineApi(ApiClient(settings["server_url"], token=settings["server_token"]), directory)
+            data_manager = DataManager(directory, api=api)
+            window = MapApp(data_manager, settings=settings)
+            break
+        except ApiError as exc:
+            from PyQt5.QtWidgets import QDialog
+            dialog = SettingsDialog(settings)
+            dialog.status.setText(str(exc) + "\nУкажите другой адрес или токен и сохраните настройки для повторного подключения.")
+            if dialog.exec_() != QDialog.Accepted:
+                return 1
+            settings = dialog.settings
     window.show()
     return app.exec_()
 

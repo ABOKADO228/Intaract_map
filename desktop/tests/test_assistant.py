@@ -1,0 +1,246 @@
+import os
+from pathlib import Path
+import sys
+import threading
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/my_package"))
+
+from PyQt5.QtCore import QElapsedTimer
+from PyQt5.QtTest import QTest
+from PyQt5.QtWidgets import QApplication, QLineEdit, QMessageBox
+from api_client import ApiClient, ApiError
+from assistant_dialog import AssistantDialog
+
+
+class AssistantTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.api = Mock()
+        self.api.ai_status.return_value = {"requires_user_key": True, "model": "", "provider": "https://api.openai.com/v1"}
+        self.point = {"id": "draft", "lat": 0, "lng": 30.34, "name": "A", "deep": "120"}
+        self.api.ai_chat.return_value = {"demo": True, "answer": "Проверьте предложение", "points": [self.point]}
+        self.api.import_points.return_value = [self.point]
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.history_path = Path(self.temp.name) / "assistant_history.json"
+        self.dialog = AssistantDialog(self.api, history_path=self.history_path)
+        self.addCleanup(self.dialog.deleteLater)
+        self.wait_finished()
+
+    def wait_finished(self):
+        timer = QElapsedTimer()
+        timer.start()
+        while self.dialog.worker is not None and timer.elapsed() < 5000:
+            QTest.qWait(10)
+        self.assertIsNone(self.dialog.worker, "Background request did not finish")
+
+    def ask(self):
+        self.dialog.mode.setCurrentIndex(1)
+        self.dialog.prompt.setPlainText("A;0;30.34;120")
+        self.dialog.ask()
+        self.wait_finished()
+
+    def test_preview_requires_apply_and_cannot_apply_twice(self):
+        added = []
+        self.dialog.points_added.connect(added.extend)
+        self.ask()
+        self.api.import_points.assert_not_called()
+        self.assertEqual(self.dialog.table.item(0, 1).text(), "0")
+        self.assertTrue(self.dialog.apply.isEnabled())
+        self.dialog.save_points()
+        self.wait_finished()
+        self.assertEqual(added, [self.point])
+        self.assertFalse(self.dialog.apply.isEnabled())
+        self.dialog.save_points()
+        self.api.import_points.assert_called_once_with([self.point])
+
+    def test_file_import_asks_for_coordinates_and_duplicate_decisions_before_apply(self):
+        from assistant_import_review import import_problem
+        file_path = Path(self.temp.name) / "a.car"
+        file_path.write_text("no coordinates", encoding="utf-8")
+        plan = {"id": "batch", "rows": [{"source": "a.car", "point": {"name": "A", "lat": None, "lng": None}, "files": ["a"], "issues": ["Укажите координаты"], "matches": [], "previous": [], "action": "", "target": ""}], "files": {"a": {"name": "a.car", "data": "bm8="}}, "file_versions": {"a.car": None}, "warnings": []}
+        self.api.ai_import_preview.return_value = plan
+        self.api.ai_import_apply.return_value = {"created": 1, "updated": 0, "attached": 0, "skipped": 0, "points": [self.point]}
+        self.dialog.attachment_paths = [str(file_path)]
+        self.dialog.ask()
+        self.wait_finished()
+        self.api.ai_import_apply.assert_not_called()
+        review = self.dialog.import_review
+        self.assertIn("действие", import_problem(review.plan))
+        review.actions[0].setCurrentIndex(review.actions[0].findData("create"))
+        self.assertFalse(review.apply.isEnabled())
+        review.fields[0]["lat"].setText("0")
+        review.fields[0]["lng"].setText("30,34")
+        self.assertTrue(review.apply.isEnabled())
+        self.assertEqual(review.plan["rows"][0]["point"]["lat"], 0)
+        self.dialog.apply_import()
+        self.wait_finished()
+        self.assertIsNone(review.plan)
+        self.assertEqual(self.dialog.attachment_paths, [])
+        self.assertIn("Создано: 1", self.dialog.answer.toPlainText())
+        self.assertNotIn("bm8=", self.history_path.read_text(encoding="utf-8"))
+        self.dialog.apply_import()
+        self.api.ai_import_apply.assert_called_once()
+
+    def test_file_review_retains_choices_when_server_reports_conflict(self):
+        plan = {"id": "batch", "rows": [{"source": "a.car", "point": self.point, "files": [], "issues": [], "matches": [], "previous": [], "action": "create", "target": ""}], "files": {}, "file_versions": {}, "warnings": []}
+        self.dialog.import_review.show_plan(plan)
+        self.api.ai_import_apply.side_effect = ApiError("Точки изменились. Повторите разбор.")
+        self.dialog.apply_import()
+        self.wait_finished()
+        self.assertIsNotNone(self.dialog.import_review.plan)
+        self.assertTrue(self.dialog.import_review.apply.isEnabled())
+        self.assertIn("Точки изменились", self.dialog.answer.toPlainText())
+
+    def test_chat_file_picker_accepts_rar_and_sevenz(self):
+        paths = [str(Path(self.temp.name) / "points.rar"), str(Path(self.temp.name) / "points.7z")]
+        with patch("assistant_dialog.QFileDialog.getOpenFileNames", return_value=(paths,"")) as picker:
+            self.dialog.choose_files()
+        self.assertEqual(self.dialog.attachment_paths, paths)
+        file_filter = picker.call_args.args[3]
+        self.assertIn("*.rar", file_filter)
+        self.assertIn("*.7z", file_filter)
+        self.api.ai_import_apply.assert_not_called()
+
+    def test_editing_request_invalidates_old_proposal(self):
+        self.ask()
+        self.dialog.prompt.setPlainText("Other point")
+        self.assertEqual(self.dialog.proposals, [])
+        self.assertFalse(self.dialog.apply.isEnabled())
+
+    def test_api_error_allows_retry(self):
+        self.api.ai_chat.side_effect = ApiError("API ИИ вернул HTTP 429")
+        self.ask()
+        self.assertIn("429", self.dialog.answer.toPlainText())
+        self.assertTrue(self.dialog.send.isEnabled())
+        self.assertFalse(self.dialog.apply.isEnabled())
+        self.api.ai_chat.side_effect = None
+        self.ask()
+        self.assertTrue(self.dialog.apply.isEnabled())
+
+    def test_close_during_request_keeps_worker_alive(self):
+        release = threading.Event()
+        self.api.ai_chat.side_effect = lambda *args, **kwargs: (release.wait(3), {"demo":True,"answer":"ok","points":[]})[1]
+        self.dialog.prompt.setPlainText("Анализ")
+        self.dialog.show()
+        self.dialog.ask()
+        try:
+            self.dialog.reject()
+            self.assertTrue(self.dialog.isVisible())
+            self.assertFalse(self.dialog.close_button.isEnabled())
+        finally:
+            release.set()
+            self.wait_finished()
+        self.dialog.reject()
+        self.assertFalse(self.dialog.isVisible())
+
+    def test_user_key_is_masked_passed_per_request_and_cleared_on_close(self):
+        self.dialog.api_key.setText("user-key")
+        self.dialog.model.setText("user-model")
+        self.assertEqual(self.dialog.api_key.echoMode(), QLineEdit.Password)
+        self.ask()
+        self.api.ai_chat.assert_called_once_with("A;0;30.34;120", "create", api_key="user-key", model="user-model", history=[])
+        self.dialog.api_key.clear()
+        self.assertEqual(self.dialog.proposals, [])
+        self.ask()
+        self.assertEqual(self.api.ai_chat.call_args.kwargs["api_key"], "")
+        self.dialog.api_key.setText("user-key")
+        self.dialog.reject()
+        self.assertEqual(self.dialog.api_key.text(), "")
+
+    def test_model_required_when_user_enters_key(self):
+        self.dialog.api_key.setText("user-key")
+        self.dialog.prompt.setPlainText("Анализ")
+        self.dialog.ask()
+        self.api.ai_chat.assert_not_called()
+        self.assertIn("Укажите модель", self.dialog.answer.toPlainText())
+        self.assertEqual(self.dialog.tabs.currentIndex(), 2)
+
+    def test_chat_starts_without_settings_and_examples_prepare_request(self):
+        self.dialog.show()
+        self.assertEqual(self.dialog.tabs.currentIndex(), 0)
+        self.assertFalse(self.dialog.api_key.isVisible())
+        self.assertFalse(self.dialog.table.isVisible())
+        self.dialog.use_example(False)
+        self.assertEqual(self.dialog.mode.currentData(), "analyze")
+        self.assertIn("сводку", self.dialog.prompt.toPlainText())
+        self.dialog.use_example(True)
+        self.assertEqual(self.dialog.mode.currentData(), "create")
+        self.assertIn("59.93;30.34", self.dialog.prompt.toPlainText())
+        self.api.ai_chat.assert_not_called()
+        self.dialog.tabs.setCurrentIndex(2)
+        self.assertTrue(self.dialog.api_key.isVisible())
+        self.dialog.reject()
+
+    def test_saved_session_reopens_and_continuation_sends_previous_messages(self):
+        self.ask()
+        first = self.dialog.session_id
+        self.dialog.reject()
+        self.dialog = AssistantDialog(self.api, history_path=self.history_path)
+        self.addCleanup(self.dialog.deleteLater)
+        self.wait_finished()
+        self.dialog.sessions.setCurrentIndex(self.dialog.sessions.findData(first))
+        self.assertIn("A;0;30.34;120", self.dialog.answer.toPlainText())
+        self.assertTrue(self.dialog.apply.isEnabled())
+        self.dialog.prompt.setPlainText("Продолжение")
+        self.dialog.ask()
+        self.wait_finished()
+        history = self.api.ai_chat.call_args.kwargs["history"]
+        self.assertEqual([m["role"] for m in history], ["user", "assistant"])
+        self.assertIn("A;0;30.34;120", history[0]["content"])
+        self.assertEqual(len(self.dialog.history.get(first)["messages"]), 4)
+
+    def test_delete_selected_cancel_and_clear_history_do_not_touch_map_or_key(self):
+        self.ask()
+        first = self.dialog.session_id
+        self.dialog.start_session()
+        self.ask()
+        second = self.dialog.session_id
+        self.assertNotEqual(first, second)
+        self.dialog.api_key.setText("user-key")
+        self.dialog.sessions.setCurrentIndex(self.dialog.sessions.findData(first))
+        with patch("assistant_dialog.QMessageBox.question", return_value=QMessageBox.No):
+            self.dialog.remove_session()
+        self.assertEqual(len(self.dialog.history.sessions), 2)
+        with patch("assistant_dialog.QMessageBox.question", return_value=QMessageBox.Yes):
+            self.dialog.remove_session()
+        self.assertEqual([s["id"] for s in self.dialog.history.sessions], [second])
+        with patch("assistant_dialog.QMessageBox.question", return_value=QMessageBox.Yes):
+            self.dialog.remove_history()
+        self.assertEqual(self.dialog.history.sessions, [])
+        self.assertEqual(self.dialog.api_key.text(), "user-key")
+        self.api.import_points.assert_not_called()
+
+    def test_user_key_is_sent_only_for_ai_and_requires_https_for_remote_server(self):
+        response = Mock(ok=True, status_code=200)
+        response.json.return_value = {"demo": False, "answer": "ok", "points": []}
+        with patch("api_client.requests.request", return_value=response) as request:
+            api = ApiClient("https://map.example", token="map-token")
+            api.ai_chat("Анализ", "analyze", api_key=" user-key ", model="user-model")
+            self.assertEqual(request.call_args.kwargs["json"]["api_key"], "user-key")
+            self.assertFalse(request.call_args.kwargs["allow_redirects"])
+            api.list_points()
+            self.assertIsNone(request.call_args.kwargs["json"])
+            with self.assertRaisesRegex(ApiError, "HTTPS"):
+                ApiClient("http://map.example").ai_chat("Анализ", "analyze", api_key="user-key", model="user-model")
+
+    def test_http_boundary_uses_longer_ai_timeout_and_same_map_token(self):
+        response = Mock(ok=True, status_code=200)
+        response.json.return_value = {"demo": True, "answer": "ok", "points": []}
+        with patch("api_client.requests.request", return_value=response) as request:
+            ApiClient("http://localhost:8080", token="map-token").ai_chat("Анализ", "analyze")
+        self.assertEqual(request.call_args.args, ("POST", "http://localhost:8080/ai/chat"))
+        self.assertEqual(request.call_args.kwargs["json"], {"prompt": "Анализ", "mode": "analyze"})
+        self.assertEqual(request.call_args.kwargs["timeout"], (5, 90))
+        self.assertEqual(request.call_args.kwargs["headers"], {"Authorization": "Basic bWFwOm1hcC10b2tlbg=="})
+
+
+if __name__ == "__main__":
+    unittest.main()
