@@ -6,8 +6,7 @@ export default defineConfig({
   base: './',
   plugins: [react()],
   build: {
-    // Keep bundles readable inside the embedded Android assets to simplify debugging
-    minify: false,
-    sourcemap: true,
+    minify: 'esbuild',
+    sourcemap: false,
   },
 })

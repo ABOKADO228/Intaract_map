@@ -4,13 +4,15 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "test": "node --test tests/*.test.js",
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node scripts/offline-build.mjs",
     "lint": "eslint .",
     "preview": "vite preview"
   },
   "dependencies": {
     "leaflet": "^1.9.4",
+    "protomaps-leaflet": "^5.1.0",
     "react": "^19.2.0",
     "react-dom": "^19.2.0"
   },
@@ -22,6 +24,7 @@
     "eslint": "^9.39.1",
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",
+    "fake-indexeddb": "^6.2.9",
     "globals": "^16.5.0",
     "sass": "^1.94.2",
     "vite": "^7.2.4"

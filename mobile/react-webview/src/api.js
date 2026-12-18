@@ -1,0 +1,35 @@
+export function createApi(baseUrl, token = '', fetcher = fetch) {
+    const url = new URL(baseUrl);
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+        throw new Error('Укажите HTTP/HTTPS-адрес сервера без пароля в URL.');
+    }
+    const base = baseUrl.replace(/\/+$/, '');
+    const password = token.trim();
+    if (!password) throw new Error('Укажите пароль сервера в настройках карты.');
+    if (new TextEncoder().encode(password).length > 4096 || [...password].some(char => char.codePointAt(0) < 32 || char.codePointAt(0) === 127)) throw new Error('Некорректный пароль сервера.');
+    const credentials = btoa(String.fromCharCode(...new TextEncoder().encode(`map:${password}`)));
+    return async (path, body) => {
+        if (body?.api_key?.trim() && url.protocol !== 'https:' && !['localhost', '127.0.0.1', '[::1]', '10.0.2.2'].includes(url.hostname)) {
+            throw new Error('Для передачи ключа ИИ укажите HTTPS-адрес сервера карты.');
+        }
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 90000);
+        try {
+            const response = await fetcher(base + path, {
+                method: body === undefined ? 'GET' : 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Basic ${credentials}` },
+                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+                signal: controller.signal,
+                redirect: 'error',
+            });
+            if (response.status === 401) throw new Error('Неверный пароль сервера. Проверьте его в настройках карты.');
+            const data = await response.json();
+            if (!response.ok) throw new Error(data.error || `Сервер: HTTP ${response.status}`);
+            return data;
+        } catch (error) {
+            if (error.name === 'AbortError') throw new Error('Превышено время ожидания сервера.');
+            if (error instanceof TypeError) throw new Error('Сервер недоступен. Проверьте адрес и подключение к интернету. Если ошибка повторяется, обратитесь к администратору.');
+            throw error;
+        } finally { clearTimeout(timer); }
+    };
+}

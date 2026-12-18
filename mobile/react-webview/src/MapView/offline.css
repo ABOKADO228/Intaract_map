@@ -1,0 +1,10 @@
+.offline-tools {position:absolute;top:110px;left:24px;z-index:1000;display:flex;flex-wrap:wrap;gap:8px;max-width:calc(100% - 48px)}
+.offline-tools button,.offline-panel button {padding:10px 14px;border:1px solid #dce7dc;border-radius:10px;background:#fffefb;color:#37664c;cursor:pointer;font:13px 'Segoe UI',sans-serif;box-shadow:0 3px 12px #173a3410}
+.offline-tools button:hover,.offline-panel button:hover {background:#edf5ee}
+.offline-panel {padding:24px;overflow-y:auto;max-height:calc(100dvh - 40px)}
+.offline-panel header {padding:0 0 12px}
+.offline-panel input {box-sizing:border-box;width:100%;padding:10px;border:1px solid #dce7dc;border-radius:9px;margin:6px 0 12px}
+.offline-card {border:1px solid #dce7dc;border-radius:12px;padding:14px;margin:12px 0}
+.offline-card button {margin:4px 8px 0 0}
+.offline-card pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:200px;overflow:auto}
+@media(max-width:600px){.offline-tools{top:90px;left:12px;max-width:calc(100% - 24px);gap:6px}.offline-tools button{font-size:11px;padding:9px}.map-brand{max-width:calc(100% - 100px)}.map-brand small{max-width:200px}.offline-panel{padding:18px}}
