@@ -232,6 +232,8 @@ def smoke_desktop():
                 windows.clear()
                 titles.clear()
                 ctypes.windll.user32.EnumWindows(callback_type(visit), 0)
+                if "Unhandled exception in script" in titles:
+                    raise RuntimeError("Packaged desktop raised an exception")
                 if any("скважин" in title.lower() for title in titles):
                     time.sleep(3)
                     if proc.poll() is not None:
@@ -240,6 +242,13 @@ def smoke_desktop():
                     return
                 time.sleep(0.5)
             raise RuntimeError(f"Desktop main window not found; titles: {titles}")
+        except Exception:
+            log.flush()
+            print((OUT / "desktop-startup.log").read_text("utf-8", errors="replace")[-12000:])
+            app_log = directory / "Карта скважин.log"
+            if app_log.is_file():
+                print(app_log.read_text("utf-8", errors="replace")[-12000:])
+            raise
         finally:
             for hwnd in windows:
                 ctypes.windll.user32.PostMessageW(ctypes.c_void_p(hwnd), 0x0010, 0, 0)
