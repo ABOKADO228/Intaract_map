@@ -44,7 +44,6 @@ jobs:
       POSTGRES_PASSWORD: ci-isolated-database-password
       MAP_SERVER_PASSWORD: ci-isolated-server-password
       MAP_PUBLISH_PORT: '18091'
-      MAP_WEB_ORIGINS: 'null'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -76,6 +75,7 @@ jobs:
       - name: Verify Docker with PostgreSQL
         env:
           MAP_SERVER_IMAGE: intaract-map-server:${{ env.VERSION }}
+          MAP_WEB_ORIGINS: 'null'
         run: |
           docker compose -f server/compose.deploy.yaml -p ci-release up -d --no-build --wait --wait-timeout 120
           python3 scripts/release.py smoke-server
@@ -176,6 +176,8 @@ jobs:
             mobile/android-app/**/*.gradle.kts
             mobile/android-app/gradle/libs.versions.toml
             mobile/android-app/gradle/wrapper/gradle-wrapper.properties
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
       - name: Install Android SDK packages
         run: |
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
