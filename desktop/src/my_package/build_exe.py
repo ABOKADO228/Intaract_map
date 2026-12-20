@@ -138,6 +138,8 @@ EXCLUDED_MODULES: list[str] = [
 
 # Модули приложения, которые PyInstaller не видит из обертки runpy.
 HIDDEN_IMPORTS: list[str] = [
+    "qt_runtime",
+    "offline_api",
     "config",
     "data_manager",
     "gddf",

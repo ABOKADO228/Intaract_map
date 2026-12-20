@@ -32,17 +32,7 @@ Production-сборка находится в `dist/`; `preview` позволя�
 
 Откройте в Android Studio папку `android-app/` и настройте Android SDK. Локальный путь SDK хранится в `android-app/local.properties`, который не включается в Git.
 
-В исходном проекте отсутствует `android-app/gradle/wrapper/gradle-wrapper.jar`. Для использования `gradlew` сначала восстановите Wrapper установленным Gradle 8.13. Из `mobile/`:
-
-```powershell
-Push-Location android-app
-try {
-    gradle wrapper --gradle-version 8.13
-    if ($LASTEXITCODE -ne 0) { throw 'Не удалось восстановить Gradle Wrapper' }
-} finally {
-    Pop-Location
-}
-```
+Gradle Wrapper 8.13 включён в репозиторий. При первом запуске `gradlew` скачивает Gradle и зависимости; отдельно устанавливать Gradle не нужно.
 
 Перед запуском Android соберите React и скопируйте результат в ресурсы WebView. Из `mobile/`:
 
@@ -76,7 +66,19 @@ Debug APK появится в `app/build/outputs/apk/debug/`. Для устан�
 .\gradlew.bat installDebug
 ```
 
-Это сборка для разработки; подпись и публикация release-версии пока не настроены.
+Это сборка для разработки. Готовый подписанный APK v0.0.1 доступен в [GitHub Releases](https://github.com/ABOKADO228/Intaract_map/releases/tag/v0.0.1).
+
+Для собственной release-сборки после обновления React assets задайте переменные подписи, затем выполните из `mobile/android-app/`:
+
+```powershell
+$env:MAP_ANDROID_KEYSTORE = 'C:\private\intaract-map-release.p12'
+$env:MAP_ANDROID_STORE_PASSWORD = 'пароль-хранилища'
+$env:MAP_ANDROID_KEY_ALIAS = 'intaract-map'
+$env:MAP_ANDROID_KEY_PASSWORD = 'пароль-ключа'
+.\gradlew.bat assembleRelease testReleaseUnitTest lintRelease
+```
+
+Подписанный APK появится в `app/build/outputs/apk/release/`. Без `MAP_ANDROID_KEYSTORE` release-сборка остаётся неподписанной. Ключ и пароли не включайте в Git, APK и публичные архивы. Сохраните резервную копию ключа: обновления приложения должны подписываться тем же ключом. Release использует HTTPS; HTTP разрешён только в debug-сборке.
 
 ## Настройки карты и сервера
 
@@ -116,7 +118,7 @@ npm run build
 
 `npm test` проверяет HTTP-клиент без сети: авторизацию, формат запроса, сохранение предложений и сообщения об ошибках. Lint проверяет код, build — возможность собрать интерфейс.
 
-После настройки SDK и восстановления Wrapper из `mobile/android-app/`:
+После настройки SDK из `mobile/android-app/`:
 
 ```powershell
 .\gradlew.bat testDebugUnitTest
@@ -125,7 +127,7 @@ npm run build
 
 Для `connectedDebugAndroidTest` нужно подключённое Android-устройство или запущенный эмулятор. Существующие Android-тесты — шаблонные проверки; они не покрывают поведение карты.
 
-При объединении репозиториев React-сборка прошла. APK и Android-тесты не проверялись из-за отсутствующего Wrapper JAR.
+Тесты на подключённом устройстве требуют отдельного запуска и не заменяются сборкой APK.
 
 ## Работа без связи и синхронизация
 

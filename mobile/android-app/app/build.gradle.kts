@@ -14,13 +14,27 @@ android {
         minSdk = 24
         targetSdk = 36
         versionCode = 1
-        versionName = "1.0"
+        versionName = "0.0.1"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    val releaseStore = System.getenv("MAP_ANDROID_KEYSTORE")
+    signingConfigs {
+        if (!releaseStore.isNullOrBlank()) {
+            create("distribution") {
+                storeFile = file(releaseStore)
+                storePassword = System.getenv("MAP_ANDROID_STORE_PASSWORD")
+                keyAlias = System.getenv("MAP_ANDROID_KEY_ALIAS") ?: "intaract-map"
+                keyPassword = System.getenv("MAP_ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
     buildTypes {
         release {
+            if (!releaseStore.isNullOrBlank()) {
+                signingConfig = signingConfigs.getByName("distribution")
+            }
             isMinifyEnabled = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),

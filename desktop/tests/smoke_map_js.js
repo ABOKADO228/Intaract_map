@@ -132,6 +132,7 @@ const context = {
   requestIdleCallback: (fn) => { fn({ timeRemaining: () => 50 }); return 1; },
   alert: () => {},
   navigator: { onLine: false },
+  offlineVectorAvailable: false,
   window: {
     addEventListener: () => {}, bridge,
     onlineBasemap: {
