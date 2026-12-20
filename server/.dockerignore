@@ -1,6 +1,7 @@
-# Only Rust build inputs enter the build context. No .env, .local, databases or keys.
+# Only server build inputs and its icon enter the context. No .env, .local, databases or keys.
 **
 !Cargo.toml
 !Cargo.lock
 !src/
 !src/**
+!icon.svg

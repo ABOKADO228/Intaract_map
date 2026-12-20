@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96" viewBox="0 0 120 120" role="img" aria-label="Intaract Map Mobile">
+  <rect width="120" height="120" rx="28" fill="#102D37"/>
+  <path d="M8 77Q28 54 46 73T88 76T120 61M-3 94Q22 73 42 92T84 92T123 78" fill="none" stroke="#41D6B0" stroke-opacity=".12" stroke-width="2"/>
+  <path d="M25 42 46 34 71 42 95 34 95 87 73 95 48 87 25 95Z" fill="none" stroke="#E3F0F1" stroke-opacity=".42" stroke-width="2.5" stroke-linejoin="round"/>
+  <path d="M48 87V43M73 94V42" fill="none" stroke="#E3F0F1" stroke-opacity=".3" stroke-width="2"/>
+  <path d="M60 26C46 26 37 36 37 49c0 17 23 38 23 38s23-21 23-38c0-13-9-23-23-23Z" fill="#41D6B0"/>
+  <circle cx="60" cy="49" r="10" fill="#102D37"/>
+  <circle cx="60" cy="49" r="4" fill="#FFFFFF"/>
+  <path d="M56 96h8" stroke="#41D6B0" stroke-width="3" stroke-linecap="round"/>
+</svg>

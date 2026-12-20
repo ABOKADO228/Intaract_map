@@ -129,6 +129,13 @@ class Bridge(QObject):
     def switchToOnlineMode(self):
         self.parent.force_online_mode()
 
+    @pyqtSlot(bool)
+    def browsingCacheCleared(self, success):
+        self.parent.statusBar().showMessage(
+            "Временный кэш очищен. Скачанные области и точки сохранены."
+            if success else "Не удалось очистить временный кэш."
+        )
+
     @pyqtSlot(result=str)
     def getCurrentMapBounds(self):
         try:

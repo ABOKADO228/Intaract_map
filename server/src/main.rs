@@ -26,7 +26,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     migrate(&db).await?;
     let listener = tokio::net::TcpListener::bind(address).await?;
     println!(
-        "Intaract Map server listening on {}",
+        "Intaract Map Server listening on {}",
         listener.local_addr()?
     );
     axum::serve(

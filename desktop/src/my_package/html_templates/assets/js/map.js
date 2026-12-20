@@ -10,6 +10,7 @@ function escapeHtml(unsafe) {
 
 // Инициализация карты
 var map = L.map('map', {minZoom: 0, maxZoom: 18, preferCanvas: true}).setView([59.93, 30.34], 12);
+map.attributionControl.setPrefix('<a href="https://leafletjs.com" title="A JavaScript library for interactive maps">Leaflet</a>');
 var markerRenderer = L.canvas({ padding: 0.5, tolerance: 2 });
 var markers = L.featureGroup().addTo(map);
 var markerLabels = L.layerGroup().addTo(map);
@@ -102,6 +103,8 @@ var colorChangeQueue = [];
 var colorChangeTimer = null;
 var currentLayer = null;
 var currentMode = null;
+var savedMapLayer = null;
+var forcedOffline = false;
 var addPointClickEnabled = false;
 var connectivityState = {
     isOnline: false,
@@ -310,8 +313,8 @@ if (mapInitialized) {
 }
 mapInitialized = true;
 
-// По умолчанию запускаем в офлайн-режиме
-switchToOfflineLayer();
+// Online browsing starts immediately; saved areas remain as a fallback.
+handleConnectivityChange();
 
 // Инициализируем точки
 initPoints();
@@ -349,153 +352,72 @@ function initFileHandlers() {
 }
 
 function startConnectivityMonitoring() {
-// Первичная проверка
-handleConnectivityChange();
-
-// Реакция на системные события браузера
 window.addEventListener('online', handleConnectivityChange);
 window.addEventListener('offline', handleConnectivityChange);
-
-// Периодические проверки доступности тайлов (каждые 15 секунд)
-setInterval(handleConnectivityChange, 15000);
-}
-
-function handleConnectivityChange() {
-checkInternetConnectivity().then(function(isOnline) {
-    connectivityState.isOnline = isOnline;
-    connectivityState.lastChecked = Date.now();
-
-    if (isOnline) {
-        switchToOnlineLayer();
-    } else {
-        switchToOfflineLayer();
-    }
+window.addEventListener('focus', function() {
+    handleConnectivityChange();
+    if (currentLayer) currentLayer.redraw();
 });
 }
 
-function checkInternetConnectivity() {
-if (!navigator.onLine) {
-    return Promise.resolve(false);
+function handleConnectivityChange() {
+connectivityState.isOnline = navigator.onLine;
+connectivityState.lastChecked = Date.now();
+if (connectivityState.isOnline && !forcedOffline) switchToOnlineLayer(false);
+else switchToOfflineLayer();
 }
 
-var controller = new AbortController();
-var timeoutId = setTimeout(function() {
-    controller.abort();
-}, 4000);
-
-// Check an actual image, not just a successful HEAD response.
-var testUrl = onlineBasemap.url
-    .replace('{s}', 'a')
-    .replace('{z}', '0')
-    .replace('{x}', '0')
-    .replace('{y}', '0')
-    .replace('{r}', '');
-
-return fetch(testUrl, { signal: controller.signal })
-    .then(function(response) {
-        if (!response.ok || !/^image\//i.test(response.headers.get('content-type') || '')) {
-            return false;
-        }
-        return response.blob().then(createImageBitmap).then(function(image) {
-            var valid = image.width > 0 && image.height > 0;
-            image.close();
-            return valid;
+function refreshSavedMapLayer() {
+if (savedMapLayer) { map.removeLayer(savedMapLayer); savedMapLayer = null; }
+if (offlineVectorAvailable) {
+    savedMapLayer = IntaractOffline.createOfflineLayer(function(key) {
+        return new Promise(function(resolve) {
+            var activeBridge = getBridge();
+            if (activeBridge) activeBridge.getVectorTile(key, resolve);
+            else resolve('');
         });
-    })
-    .then(function(valid) {
-        clearTimeout(timeoutId);
-        return valid;
-    })
-    .catch(function(error) {
-        clearTimeout(timeoutId);
-        console.warn('Не удалось проверить интернет-соединение:', error);
-        return false;
     });
+} else if (currentMode === 'offline') {
+    // Preserve access to raster areas saved by older application versions.
+    savedMapLayer = new OfflineTileLayer({ attribution: 'Карта на устройстве · © OpenStreetMap · CARTO', minZoom: 0, maxZoom: 18, zIndex: 1 });
+    savedMapLayer.getTileUrl = function(coords) { return getCartoDBTileUrl(coords); };
+}
+if (savedMapLayer) savedMapLayer.addTo(map);
 }
 
-function switchToOfflineLayer() {
-if (currentMode === 'offline' && currentLayer) {
-    console.log("Уже в офлайн-режиме");
-    updateOnlineStatus();
-    return;
+function setBrowsingMode(mode) {
+var changed = currentMode !== mode;
+currentMode = mode;
+if (!currentLayer) {
+    refreshSavedMapLayer();
+    currentLayer = IntaractOffline.createCachedTileLayer(L, onlineBasemap.url, onlineBasemap.options, {
+        online: function() { return currentMode === 'online' && navigator.onLine; }
+    });
+    currentLayer.addTo(map);
+} else if (changed) {
+    refreshSavedMapLayer();
+    currentLayer.redraw();
 }
-
-console.log("Переключение в офлайн-режим");
-
-// Удаляем текущий слой
-if (currentLayer) {
-    map.removeLayer(currentLayer);
-}
-
-// Создаем офлайн-слой с CartoDB Voyager URL pattern
-currentLayer = offlineVectorAvailable ? IntaractOffline.createOfflineLayer(function(key) {
-    return new Promise(function(resolve) { getBridge().getVectorTile(key, resolve); });
-}) : new OfflineTileLayer({ attribution: 'Карта на устройстве · © OpenStreetMap · CARTO', minZoom: 0, maxZoom: 20 });
-if (!offlineVectorAvailable) currentLayer.getTileUrl = function(coords) { return getCartoDBTileUrl(coords); };
-
-currentLayer.addTo(map);
-currentMode = 'offline';
 updateOnlineStatus();
-
-// Уведомляем Python о переключении
-if (getBridge()) {
-    getBridge().switchToOfflineMode();
 }
 
-console.log("Успешно переключен в офлайн-режим");
+function switchToOfflineLayer(manual) {
+if (manual === true) forcedOffline = true;
+setBrowsingMode('offline');
 }
 
-function switchToOnlineLayer() {
-if (currentMode === 'online') {
-    console.log("Уже в онлайн-режиме");
-    updateOnlineStatus();
-    return;
-}
-
-// Проверяем доступность интернета на основе последней проверки
-if (!connectivityState.isOnline) {
-    console.warn("Отсутствует интернет-соединение для онлайн-режима");
-    updateOnlineStatus();
-    return;
-}
-
-console.log("Переключение в онлайн-режим");
-
-// Удаляем текущий слой
-if (currentLayer) {
-    map.removeLayer(currentLayer);
-}
-
-// Создаем онлайн-слой CartoDB Voyager
-currentLayer = L.tileLayer(
-    onlineBasemap.url,
-    onlineBasemap.options
-);
-
-currentLayer.addTo(map);
-currentMode = 'online';
-updateOnlineStatus();
-
-// Уведомляем Python о переключении
-if (getBridge()) {
-    getBridge().switchToOnlineMode();
-}
-
-console.log("Успешно переключен в онлайн-режим");
+function switchToOnlineLayer(manual) {
+if (manual !== false) forcedOffline = false;
+setBrowsingMode(navigator.onLine && !forcedOffline ? 'online' : 'offline');
 }
 
 function updateOnlineStatus() {
 var statusElement = document.getElementById('offline-status');
-
-// Обновляем на основе текущего режима
 if (currentMode === 'online') {
-    statusElement.textContent = '● ' + onlineBasemap.name + ' - Онлайн режим';
+    statusElement.textContent = '● ' + onlineBasemap.name + ' · Подгрузка при просмотре';
     statusElement.className = 'offline-status online';
 } else {
-    var offlineReason = connectivityState.lastChecked === 0
-        ? 'Проверка соединения...'
-        : (connectivityState.isOnline ? 'Принудительно выбран офлайн режим' : 'Нет подключения к интернету');
-    statusElement.innerHTML = '○ Карта на устройстве (' + offlineReason + ')';
+    statusElement.textContent = '○ Кэш и скачанные карты · ' + (forcedOffline ? 'Выбран офлайн-режим' : 'Нет подключения');
     statusElement.className = 'offline-status offline';
 }
 }

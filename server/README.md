@@ -1,4 +1,8 @@
-# Intaract Map — сервер данных
+# Intaract Map Server
+
+![Intaract Map Server](../assets/branding/server.svg)
+
+Релиз выпускается независимо по тегу `server-vX.Y.Z`. Версия меняется из корня командой `python scripts/release.py set-version X.Y.Z --component server`. [Порядок выпуска](../.github/CI.md).
 
 [Все проекты](../README.md)
 

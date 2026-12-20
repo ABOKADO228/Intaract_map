@@ -59,6 +59,7 @@ class TestMarker {
 }
 
 const mapObject = {
+  attributionControl: { setPrefix(value) { this.prefix = value; } },
   zoom: 12,
   handlers: new Map(),
   setView(center, zoom) { this.center = center; this.zoom = zoom; return this; },
@@ -88,8 +89,9 @@ const mapObject = {
   fire(event, payload) {
     for (const handler of this.handlers.get(event) || []) handler(payload);
   },
-  removeLayer: () => {},
-  addLayer: () => {},
+  layers: new Set(),
+  removeLayer(layer) { this.layers.delete(layer); },
+  addLayer(layer) { this.layers.add(layer); },
   panTo: () => {}
 };
 
@@ -131,7 +133,7 @@ const context = {
   requestAnimationFrame: (fn) => { fn(); return 1; },
   requestIdleCallback: (fn) => { fn({ timeRemaining: () => 50 }); return 1; },
   alert: () => {},
-  navigator: { onLine: false },
+  navigator: { onLine: true },
   offlineVectorAvailable: false,
   window: {
     addEventListener: () => {}, bridge,
@@ -171,12 +173,33 @@ const context = {
     }
   }
 };
+const windowEvents = new Map();
+const cachedLayers = [];
+let backgroundRequests = 0;
+context.fetch = () => { backgroundRequests++; throw new Error('No background tile probes allowed'); };
+context.window.addEventListener = (name, callback) => windowEvents.set(name, callback);
+context.IntaractOffline = {
+  createCachedTileLayer(L, url, options, settings) {
+    assert.strictEqual(url, context.window.onlineBasemap.url);
+    const layer = { settings, redraws: 0,
+      addTo(map) { map.addLayer(this); return this; },
+      redraw() { this.redraws++; }
+    };
+    cachedLayers.push(layer); return layer;
+  },
+  createOfflineLayer() { return { addTo(map) { map.addLayer(this); return this; } }; }
+};
 context.window.window = context.window;
 context.window.document = context.document;
 
 vm.createContext(context);
 vm.runInContext(fs.readFileSync('src/my_package/html_templates/assets/js/map.js', 'utf8'), context);
+assert.ok(mapObject.attributionControl.prefix.includes('Leaflet</a>'));
+assert.ok(!mapObject.attributionControl.prefix.includes('<svg'));
 
+assert.strictEqual(context.currentMode, 'online', 'desktop starts with online browsing immediately');
+assert.strictEqual(cachedLayers.length, 1);
+assert.strictEqual(backgroundRequests, 0, 'startup must not probe unrelated world tiles');
 context.clearMarkers();
 context.addMarker(59.93, 30.34, 'Fresh <A>', 'p1', '', '', '', '', '#4361ee', '', [], true);
 context.addMarker(59.94, 30.35, 'Fresh B', 'p2', '', '', '', '', '#ff4757', '', [], true);
@@ -221,29 +244,29 @@ assert.strictEqual(context.currentMode, 'offline', 'offline layer must be active
 
 console.log('map js smoke ok');
 
-async function checkConnectivity() {
+async function checkBrowsingModes() {
   bridge.getTile = (url, callback) => callback('data:image/png;base64,dGVzdA==');
-  assert.strictEqual(await context.getTileFromBridge('cached-tile'), 'data:image/png;base64,dGVzdA==', 'offline tiles must use the Qt WebChannel callback');
+  assert.strictEqual(await context.getTileFromBridge('cached-tile'), 'data:image/png;base64,dGVzdA==', 'legacy tiles still use the Qt WebChannel callback');
+  context.navigator.onLine = false;
+  windowEvents.get('offline')();
+  assert.strictEqual(context.currentMode, 'offline');
+  assert.strictEqual(cachedLayers[0].settings.online(), false, 'offline browsing never requests tiles');
   context.navigator.onLine = true;
-  context.fetch = async () => ({ ok: false });
-  assert.strictEqual(await context.checkInternetConnectivity(), false, 'HTTP errors must not enable online mode');
-
-  context.fetch = async () => ({ ok: true, headers: { get: () => 'text/html' } });
-  assert.strictEqual(await context.checkInternetConnectivity(), false, 'HTTP 200 HTML must not enable online mode');
-
-  context.fetch = async (url, options) => {
-    assert.strictEqual(url, 'https://tile.openstreetmap.org/0/0/0.png');
-    assert.notStrictEqual(options.method, 'HEAD', 'availability must check an actual tile');
-    return { ok: true, headers: { get: () => 'image/png' }, blob: async () => ({}) };
-  };
-  context.createImageBitmap = async () => { throw new Error('Invalid image'); };
-  assert.strictEqual(await context.checkInternetConnectivity(), false, 'invalid image payload must not enable online mode');
-
-  let closed = false;
-  context.createImageBitmap = async () => ({ width: 256, height: 256, close() { closed = true; } });
-  assert.strictEqual(await context.checkInternetConnectivity(), true, 'valid image must enable online mode');
-  assert.strictEqual(closed, true, 'decoded probe image must be released');
-  console.log('map connectivity regression ok');
+  windowEvents.get('online')();
+  assert.strictEqual(context.currentMode, 'online');
+  assert.strictEqual(cachedLayers[0].settings.online(), true);
+  assert.strictEqual(cachedLayers.length, 1, 'reconnect reuses the same cache layer');
+  context.offlineVectorAvailable = true;
+  context.refreshSavedMapLayer();
+  assert.ok(mapObject.layers.has(context.savedMapLayer), 'saved areas remain below the browsing layer');
+  assert.strictEqual(context.currentMode, 'online', 'saved areas do not force offline mode');
+  context.switchToOfflineLayer(true);
+  windowEvents.get('online')();
+  assert.strictEqual(context.currentMode, 'offline', 'explicit offline choice is retained');
+  context.switchToOnlineLayer();
+  assert.strictEqual(context.currentMode, 'online');
+  assert.strictEqual(backgroundRequests, 0, 'mode changes must not probe unrelated world tiles');
+  console.log('map browsing regression ok');
 }
 
-checkConnectivity().catch(error => { console.error(error); process.exitCode = 1; });
+checkBrowsingModes().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,4 +1,4 @@
-"""Version, package and verify the three GitHub Release assets (stdlib only)."""
+"""Independent Mobile, Desktop and Server versions, packages and release gates."""
 import argparse
 import base64
 import gzip
@@ -16,6 +16,9 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output/release"
 ASSETS = OUT / "assets"
+COMPONENTS = ("mobile", "desktop", "server")
+PRODUCTS = {name: "Intaract Map " + name.title() for name in COMPONENTS}
+DESKTOP_NAME = "Intaract Map Desktop"
 
 
 def version_code(version):
@@ -28,55 +31,89 @@ def version_code(version):
     return code
 
 
-def current_version():
-    version = tomllib.loads((ROOT / "server/Cargo.toml").read_text("utf-8"))["package"]["version"]
-    code = version_code(version)
-    lock = tomllib.loads((ROOT / "server/Cargo.lock").read_text("utf-8"))
-    if next(p["version"] for p in lock["package"] if p["name"] == "intaract-map-server") != version:
-        raise ValueError("Cargo.lock version differs")
-    package = json.loads((ROOT / "mobile/react-webview/package.json").read_text("utf-8"))
-    lock = json.loads((ROOT / "mobile/react-webview/package-lock.json").read_text("utf-8"))
-    gradle = (ROOT / "mobile/android-app/app/build.gradle.kts").read_text("utf-8")
-    if not (package["version"] == lock["version"] == lock["packages"][""]["version"] == version
-            == re.search(r'versionName = "([^"]+)"', gradle)[1]):
-        raise ValueError("Project versions differ; run scripts/release.py set-version X.Y.Z")
-    if int(re.search(r"versionCode = (\d+)", gradle)[1]) != code:
-        raise ValueError("Android versionCode differs from the release version")
+def current_version(component):
+    if component == "server":
+        version = tomllib.loads((ROOT / "server/Cargo.toml").read_text("utf-8"))["package"]["version"]
+        lock = tomllib.loads((ROOT / "server/Cargo.lock").read_text("utf-8"))
+        if next(p["version"] for p in lock["package"] if p["name"] == "intaract-map-server") != version:
+            raise ValueError("Server Cargo.lock version differs")
+    elif component == "mobile":
+        gradle = (ROOT / "mobile/android-app/app/build.gradle.kts").read_text("utf-8")
+        version = re.search(r'versionName = "([^"]+)"', gradle)[1]
+        if int(re.search(r"versionCode = (\d+)", gradle)[1]) != version_code(version):
+            raise ValueError("Mobile versionCode differs from its versionName")
+    elif component == "desktop":
+        version = json.loads((ROOT / "desktop/version.json").read_text("utf-8"))["version"]
+    else:
+        raise ValueError("Choose mobile, desktop or server")
+    version_code(version)
     return version
 
 
-def set_version(version):
+def set_version(component, version):
     code = version_code(version)
-    changes = {
-        "server/Cargo.toml": [(r'(?m)^version = "[^"]+"', f'version = "{version}"')],
-        "server/Cargo.lock": [(r'(name = "intaract-map-server"\nversion = ")[^"]+', rf'\g<1>{version}')],
-        "mobile/android-app/app/build.gradle.kts": [
-            (r'versionName = "[^"]+"', f'versionName = "{version}"'),
-            (r"versionCode = \d+", f"versionCode = {code}")],
-    }
-    for name in ["mobile/react-webview/package.json", "mobile/react-webview/package-lock.json"]:
-        path = ROOT / name
+    if tuple(map(int, version.split('.'))) < tuple(map(int, current_version(component).split('.'))):
+        raise ValueError("Release versions must not decrease")
+    if component == "desktop":
+        path = ROOT / "desktop/version.json"
         data = json.loads(path.read_text("utf-8"))
         data["version"] = version
-        if "packages" in data:
-            data["packages"][""]["version"] = version
         path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    for name, substitutions in changes.items():
-        path = ROOT / name
-        content = path.read_text("utf-8")
-        for pattern, replacement in substitutions:
-            content, count = re.subn(pattern, replacement, content, count=1)
-            if count != 1:
-                raise ValueError(f"Version field not found: {name}")
-        path.write_text(content, encoding="utf-8")
-    current_version()
-    print(f"Version {version}; Android versionCode {code}")
+    else:
+        changes = {
+            "server": {
+                "server/Cargo.toml": [(r'(?m)^version = "[^\"]+"', f'version = "{version}"')],
+                "server/Cargo.lock": [(r'(name = "intaract-map-server"\nversion = ")[^\"]+', rf'\g<1>{version}')],
+            },
+            "mobile": {"mobile/android-app/app/build.gradle.kts": [
+                (r'versionName = "[^\"]+"', f'versionName = "{version}"'),
+                (r"versionCode = \d+", f"versionCode = {code}")]
+            },
+        }
+        for name, substitutions in changes[component].items():
+            path = ROOT / name
+            content = path.read_text("utf-8")
+            for pattern, replacement in substitutions:
+                content, count = re.subn(pattern, replacement, content, count=1)
+                if count != 1:
+                    raise ValueError(f"Version field not found: {name}")
+            path.write_text(content, encoding="utf-8")
+    current_version(component)
+    print(f"{PRODUCTS[component]} {version}; tag {release_tag(component, version)}")
 
 
-def asset_names(version):
-    return [f"intaract-map-server-v{version}-docker-linux-amd64.zip",
-            f"intaract-map-desktop-v{version}-windows-x64.zip",
-            f"intaract-map-v{version}-android.apk"]
+def release_tag(component, version):
+    version_code(version)
+    if component not in COMPONENTS:
+        raise ValueError("Unknown release component")
+    return f"{component}-v{version}"
+
+
+def asset_names(component, version, debug=False):
+    version_code(version)
+    suffix = {
+        "mobile": f"android{'-debug' if debug else ''}.apk",
+        "desktop": "windows-x64.zip",
+        "server": "docker-linux-amd64.zip",
+    }[component]
+    return [f"intaract-map-{component}-v{version}-{suffix}", f"intaract-map-{component}.svg"]
+
+
+def render_notes(component, version, debug=False):
+    repository = os.environ.get("GITHUB_REPOSITORY", "ABOKADO228/Intaract_map")
+    tag = release_tag(component, version)
+    text = (ROOT / f".github/release-notes/{component}.md").read_text("utf-8")
+    text = text.replace("@VERSION@", version).replace("@TAG@", tag).replace("@REPOSITORY@", repository)
+    if debug and component == "mobile":
+        text = text.replace(asset_names(component, version)[0], asset_names(component, version, True)[0])
+        text = text.replace("— подписанный APK", "— тестовый debug APK")
+        text = text.replace("# Intaract Map Mobile v" + version, "# Intaract Map Mobile v" + version + " (debug)")
+        text += "\nЛокальная тестовая сборка подписана debug-ключом. Она не обновляет приложение с другой release-подписью.\n"
+    return text
+
+
+def copy_icon(component):
+    shutil.copyfile(ROOT / f"assets/branding/{component}.svg", ASSETS / f"intaract-map-{component}.svg")
 
 
 def digest(path):
@@ -108,75 +145,90 @@ def package_server(version):
     example = (ROOT / "server/.env.example").read_text("utf-8")
     example = example.replace("intaract-map-server:latest", f"intaract-map-server:{version}")
     example = example.replace("MAP_WEB_ORIGINS=", "MAP_WEB_ORIGINS=null,", 1)
-    readme = (ROOT / ".github/release-notes.md").read_text("utf-8").replace("@VERSION@", version)
-    path = ASSETS / asset_names(version)[0]
+    readme = render_notes("server", version)
+    path = ASSETS / asset_names("server", version)[0]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for name, content in [("compose.yaml", compose), (".env.example", example), ("README.md", readme)]:
             archive.writestr(bundle_name + "/" + name, content.encode("utf-8"))
         archive.write(compressed, bundle_name + "/" + compressed.name, compress_type=zipfile.ZIP_STORED)
+        archive.write(ROOT / "assets/branding/server.svg", bundle_name + "/icon.svg")
     verify_zip(path)
+    copy_icon("server")
 
 
 def package_desktop(version):
-    directory = ROOT / "desktop/output/Карта скважин"
-    if not (directory / "Карта скважин.exe").is_file():
+    directory = ROOT / "desktop/output" / DESKTOP_NAME
+    if not (directory / (DESKTOP_NAME + ".exe")).is_file():
         raise ValueError("Build the onedir desktop app first")
-    prefix = f"Intaract-Map-v{version}/"
-    path = ASSETS / asset_names(version)[1]
+    prefix = f"Intaract-Map-Desktop-v{version}/"
+    path = ASSETS / asset_names("desktop", version)[0]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for source in sorted(directory.rglob("*")):
             relative = source.relative_to(directory)
             if source.is_file() and "data" not in relative.parts and source.suffix not in {".log", ".tmp"}:
                 archive.write(source, prefix + relative.as_posix())
         archive.writestr(prefix + "README.txt", (
-            f"Intaract Map v{version} — Windows x64\n\n"
-            "Распакуйте ВСЮ папку и запустите «Карта скважин.exe». Python не нужен.\n"
+            f"Intaract Map Desktop v{version} — Windows x64\n\n"
+            "Распакуйте ВСЮ папку и запустите «Intaract Map Desktop.exe». Python не нужен.\n"
             "Сохраняйте _internal и остальные файлы рядом с EXE.\n"
             "В настройках карты укажите адрес сервера и пароль MAP_SERVER_PASSWORD.\n"
             "Локальный API: http://127.0.0.1:8080. Для внешнего сервера используйте HTTPS.\n"
             "Данные появятся в папке data; не удаляйте её до синхронизации.\n").encode("utf-8-sig"))
     verify_zip(path)
+    copy_icon("desktop")
 
 
 def package_android(version, debug):
     variant = "debug" if debug else "release"
     apk = ROOT / f"mobile/android-app/app/build/outputs/apk/{variant}/app-{variant}.apk"
-    dist = ROOT / "mobile/react-webview/dist"
+    metadata = json.loads((apk.parent / "output-metadata.json").read_text("utf-8"))
+    elements = metadata.get("elements", [])
+    if metadata.get("applicationId") != "com.tosha.android_app" or metadata.get("variantName") != variant or len(elements) != 1:
+        raise ValueError("Unexpected Android package identity or variant")
+    if elements[0].get("versionName") != version or elements[0].get("versionCode") != version_code(version) or elements[0].get("outputFile") != apk.name:
+        raise ValueError("Stale Android APK version; rebuild this variant")
+    native_assets = ROOT / "mobile/android-app/app/src/main/assets"
     with zipfile.ZipFile(apk) as archive:
         if archive.testzip() is not None:
             raise ValueError("Corrupt APK")
-        if not (dist / "index.html").is_file():
-            raise ValueError("Build React first")
-        for source in dist.rglob("*"):
-            if source.is_file() and archive.read("assets/web/" + source.relative_to(dist).as_posix()) != source.read_bytes():
-                raise ValueError(f"Stale APK asset: {source}")
-    name = f"intaract-map-v{version}-android{'-debug' if debug else ''}.apk"
+        if "classes.dex" not in archive.namelist() or not any(name.startswith("lib/") and name.endswith("/libmaplibre.so") for name in archive.namelist()):
+            raise ValueError("APK must contain the native Compose/MapLibre client")
+        if any(name.startswith("assets/web/") for name in archive.namelist()):
+            raise ValueError("Native APK must not package the React application")
+        for source in native_assets.rglob("*"):
+            if source.is_file() and "web" not in source.relative_to(native_assets).parts:
+                if archive.read("assets/" + source.relative_to(native_assets).as_posix()) != source.read_bytes():
+                    raise ValueError(f"Stale native APK asset: {source}")
+    name = asset_names("mobile", version, debug)[0]
     shutil.copy2(apk, ASSETS / name)
+    copy_icon("mobile")
 
 
-def checksums(version):
-    expected = set(asset_names(version))
+def checksums(component, version, debug=False):
+    expected = set(asset_names(component, version, debug))
     actual = {p.name for p in ASSETS.iterdir()} - {"SHA256SUMS.txt"}
     if actual != expected:
-        raise ValueError(f"Expected exactly the three release builds; got {actual}")
+        raise ValueError(f"Expected only {component} release assets; got {actual}")
+    if any((ASSETS / name).stat().st_size == 0 for name in expected):
+        raise ValueError("Empty release asset")
     (ASSETS / "SHA256SUMS.txt").write_text("".join(
         f"{digest(ASSETS / name)}  {name}\n" for name in sorted(expected)), encoding="ascii")
-    (OUT / "notes.md").write_text((ROOT / ".github/release-notes.md").read_text("utf-8").replace("@VERSION@", version), encoding="utf-8")
+    (OUT / "notes.md").write_text(render_notes(component, version, debug), encoding="utf-8")
 
 
-def verify_upload(version):
+def verify_upload(component, version):
     headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"}
-    url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/releases/tags/v{version}"
+    url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/releases/tags/{release_tag(component, version)}"
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
         release = json.load(response)
-    expected = set(asset_names(version)) | {"SHA256SUMS.txt"}
+    expected = set(asset_names(component, version)) | {"SHA256SUMS.txt"}
     if not release["draft"] or {a["name"] for a in release["assets"]} != expected:
-        raise ValueError("Expected a draft with exactly four assets")
+        raise ValueError(f"Expected a {component} draft with exactly its build, icon and checksums")
     for remote in release["assets"]:
         local = ASSETS / remote["name"]
         if remote["state"] != "uploaded" or remote["size"] != local.stat().st_size or remote.get("digest") != "sha256:" + digest(local):
             raise ValueError(f"Upload checksum differs: {remote['name']}")
-    print("All four GitHub uploads match their local SHA-256 checksums")
+    print(f"{PRODUCTS[component]} uploads match their local SHA-256 checksums")
 
 
 def smoke_server():
@@ -205,14 +257,14 @@ def smoke_desktop():
     import subprocess
     import time
 
-    directory = ROOT / "desktop/output/Карта скважин"
+    directory = ROOT / "desktop/output" / DESKTOP_NAME
     startup = subprocess.STARTUPINFO()
     startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     startup.wShowWindow = 0
     callback_type = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
     windows, titles = [], []
     with (OUT / "desktop-startup.log").open("wb") as log:
-        proc = subprocess.Popen([str(directory / "Карта скважин.exe")], cwd=OUT,
+        proc = subprocess.Popen([str(directory / (DESKTOP_NAME + ".exe"))], cwd=OUT,
             env={**os.environ, "MAP_API_URL": "http://127.0.0.1:9", "MAP_SERVER_PASSWORD": "ci-offline-startup"},
             startupinfo=startup, stdout=log, stderr=subprocess.STDOUT)
         def visit(hwnd, unused):
@@ -234,7 +286,7 @@ def smoke_desktop():
                 ctypes.windll.user32.EnumWindows(callback_type(visit), 0)
                 if "Unhandled exception in script" in titles:
                     raise RuntimeError("Packaged desktop raised an exception")
-                if any("скважин" in title.lower() for title in titles):
+                if any(DESKTOP_NAME in title for title in titles):
                     time.sleep(3)
                     if proc.poll() is not None:
                         raise RuntimeError("Desktop exited after opening its main window")
@@ -260,41 +312,58 @@ def smoke_desktop():
 
 
 def main():
+    global OUT, ASSETS
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=["metadata", "set-version", "server", "desktop", "android", "checksums", "verify-upload", "smoke-server", "smoke-desktop"])
+    parser.add_argument("command", choices=["metadata", "set-version", "server", "desktop", "mobile", "android", "checksums", "verify-upload", "smoke-server", "smoke-desktop"])
     parser.add_argument("version", nargs="?")
+    parser.add_argument("--component", choices=COMPONENTS)
     parser.add_argument("--debug", action="store_true")
     args = parser.parse_args()
+    inferred = {"android": "mobile", "mobile": "mobile", "desktop": "desktop", "server": "server", "smoke-server": "server", "smoke-desktop": "desktop"}.get(args.command)
+    if inferred and args.component and inferred != args.component:
+        parser.error("Command and --component disagree")
+    component = args.component or inferred
+    if not component:
+        parser.error("Choose an independent release with --component mobile, desktop or server")
+    OUT = ROOT / "output/release" / component
+    ASSETS = OUT / "assets"
     if args.command == "set-version":
         if args.version is None:
             parser.error("set-version requires X.Y.Z")
-        set_version(args.version)
+        set_version(component, args.version)
         return
-    version = current_version()
+    version = current_version(component)
     if args.version is not None and args.version != version:
-        parser.error("Requested version differs from the source manifests")
+        parser.error("Requested version differs from this component's manifest")
     if args.command == "metadata":
         tag = os.environ.get("GITHUB_REF_TYPE") == "tag"
-        if tag and os.environ.get("GITHUB_REF_NAME") != "v" + version:
-            parser.error("Tag and project versions differ; run set-version before tagging")
-        signed = os.environ.get("GITHUB_EVENT_NAME") != "pull_request" and (
+        expected = release_tag(component, version)
+        if tag and os.environ.get("GITHUB_REF_NAME") != expected:
+            parser.error(f"Expected tag {expected}; version and tag must match this component")
+        event = os.environ.get("GITHUB_EVENT_NAME")
+        publish = tag and event == "push"
+        signed = component == "mobile" and event != "pull_request" and (
             tag or os.environ.get("GITHUB_REF") == "refs/heads/main")
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as handle:
-                handle.write(f"version={version}\npublish={str(tag).lower()}\nsigned={str(signed).lower()}\n")
-        print(f"Version {version}; publish={tag}; signed={signed}")
+                handle.write(f"version={version}\npublish={str(publish).lower()}\nsigned={str(signed).lower()}\ncomponent={component}\ntag={expected}\ntitle={PRODUCTS[component]} v{version}\n")
+        print(f"{PRODUCTS[component]} {version}; publish={publish}; signed={signed}")
         return
     ASSETS.mkdir(parents=True, exist_ok=True)
-    functions = {"server": package_server, "desktop": package_desktop,
-                 "checksums": checksums, "verify-upload": verify_upload}
-    if args.command == "android":
+    if args.command in ("mobile", "android"):
         package_android(version, args.debug)
+    elif args.command == "checksums":
+        checksums(component, version, args.debug)
+    elif args.command == "verify-upload":
+        verify_upload(component, version)
     elif args.command == "smoke-server":
         smoke_server()
     elif args.command == "smoke-desktop":
         smoke_desktop()
+    elif args.command == "desktop":
+        package_desktop(version)
     else:
-        functions[args.command](version)
+        package_server(version)
 
 
 if __name__ == "__main__":

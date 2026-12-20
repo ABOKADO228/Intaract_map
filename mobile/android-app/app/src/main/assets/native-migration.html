@@ -1,0 +1,45 @@
+<!doctype html><meta charset="utf-8"><script>
+// One-time, read-only export on the original file:// origin. No React and no network.
+(async function () {
+    function emit(record) {
+        const bytes = new TextEncoder().encode(JSON.stringify(record) + '\n');
+        for (let offset = 0; offset < bytes.length; offset += 24000) {
+            let text = '';
+            for (const byte of bytes.subarray(offset, offset + 24000)) text += String.fromCharCode(byte);
+            Migration.write(btoa(text));
+        }
+    }
+    function exportDatabase(name, stores) {
+        return new Promise((resolve, reject) => {
+            const request = indexedDB.open(name);
+            let absent = false;
+            request.onupgradeneeded = () => { absent = true; request.transaction.abort(); };
+            request.onerror = () => absent ? resolve() : reject(new Error('Не удалось прочитать ' + name));
+            request.onblocked = () => reject(new Error('Хранилище занято: ' + name));
+            request.onsuccess = () => {
+                const db = request.result;
+                const existing = Object.keys(stores).filter(store => db.objectStoreNames.contains(store));
+                if (!existing.length) { db.close(); resolve(); return; }
+                const tx = db.transaction(existing, 'readonly');
+                for (const store of existing) {
+                    tx.objectStore(store).openCursor().onsuccess = event => {
+                        const cursor = event.target.result;
+                        if (!cursor) return;
+                        try { emit({ type: stores[store], key: cursor.primaryKey, value: cursor.value }); cursor.continue(); }
+                        catch (error) { tx.abort(); reject(error); }
+                    };
+                }
+                tx.oncomplete = () => { db.close(); resolve(); };
+                tx.onabort = () => { db.close(); reject(new Error('Чтение ' + name + ' прервано')); };
+            };
+        });
+    }
+    try {
+        Migration.begin();
+        for (const key of Object.keys(localStorage)) emit({ type:'local', key, value:localStorage.getItem(key) });
+        await exportDatabase('intaract-point-documents', {documents:'point'});
+        await exportDatabase('intaract-offline-maps', {areas:'area', tiles:'tile'});
+        Migration.finish();
+    } catch (error) { Migration.failed(String(error)); }
+})();
+</script>

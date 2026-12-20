@@ -3,6 +3,8 @@ import { readHistory, writeHistory, clearHistory, appendExchange, markApplied, d
 import './Assistant.css';
 import ImportReview from './ImportReview';
 import { encodeFiles, importProblem, importSummary } from './import_files';
+import { assistantDraftKey, assistantFieldsToStore } from '../form_drafts';
+import { useFormDraft } from '../useFormDraft';
 
 function Icon({ name }) {
     const paths = {
@@ -18,16 +20,21 @@ function Icon({ name }) {
     return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
-export default function Assistant({ api, online = true, onConnect, onImported, onRequestMapSettings, onBusyChange }) {
+export default function Assistant({ api, serverUrl, online = true, onConnect, onImported, onRequestMapSettings, onBusyChange, onOpenChange }) {
     const [open, setOpen] = useState(false);
     const [view, setView] = useState('chat');
-    const [apiKey, setApiKey] = useState('');
-    const [model, setModel] = useState('');
+    const [draft, updateDraft, draftError] = useFormDraft(assistantDraftKey(serverUrl), {
+        apiKey: '', model: '', mode: 'analyze', prompt: '', sessionId: '', rememberApiKey: false,
+    }, assistantFieldsToStore);
+    const { apiKey, model, prompt, rememberApiKey } = draft;
+    const mode = draft.mode === 'create' ? 'create' : 'analyze';
+    const setApiKey = value => updateDraft({ apiKey: value });
+    const setModel = value => updateDraft(current => ({ model: typeof value === 'function' ? value(current.model) : value }));
+    const setMode = value => updateDraft({ mode: value });
+    const setPrompt = value => updateDraft({ prompt: value });
+    const setSessionId = value => updateDraft({ sessionId: value || '' });
     const [provider, setProvider] = useState('');
-    const [mode, setMode] = useState('analyze');
-    const [prompt, setPrompt] = useState('');
     const [answer, setAnswer] = useState('');
-    const [proposals, setProposals] = useState([]);
     const [busy, setBusy] = useState(false);
     const [attachments, setAttachments] = useState([]);
     const [importPlan, setImportPlan] = useState(null);
@@ -37,8 +44,12 @@ export default function Assistant({ api, online = true, onConnect, onImported, o
         catch (error) { return { sessions: [], error: error.message }; }
     });
     const [sessions, setSessions] = useState(initialHistory.sessions);
+    const [proposals, setProposals] = useState(() => {
+        const last = initialHistory.sessions.find(s => s.id === draft.sessionId)?.messages.at(-1);
+        return last?.role === 'assistant' && !last.applied && !last.dismissed ? last.points || [] : [];
+    });
     const [historyError, setHistoryError] = useState(initialHistory.error);
-    const [sessionId, setSessionId] = useState(null);
+    const sessionId = sessions.some(s => s.id === draft.sessionId) ? draft.sessionId : null;
     const session = sessions.find(s => s.id === sessionId);
     useEffect(() => {
         transcript.current?.scrollTo({ top: transcript.current.scrollHeight, behavior: 'smooth' });
@@ -97,6 +108,7 @@ export default function Assistant({ api, online = true, onConnect, onImported, o
     }
     function toggle() {
         setOpen(!open);
+        onOpenChange?.(!open);
         if (!open && online && !busy) connect();
     }
     function ask(event) {
@@ -170,7 +182,7 @@ export default function Assistant({ api, online = true, onConnect, onImported, o
     }
     const badge = busy ? 'Обработка' : !online ? 'Офлайн · история доступна' : !api ? 'Нет подключения' : apiKey.trim() ? 'ИИ включён' : 'Деморежим';
     return <div className="assistant-shell">
-        {!open && <button className="assistant-launch" onClick={toggle} aria-expanded="false"><Icon name="spark" /><span>Помощник карты</span></button>}
+        {!open && <button className="assistant-launch" onClick={toggle} aria-label="Открыть помощника" aria-expanded="false"><Icon name="spark" /><span>Помощник</span></button>}
         <section className="assistant-panel" hidden={!open} aria-label="ИИ-помощник карты">
             <header className="assistant-header">
                 <div className="assistant-avatar"><Icon name="spark" /></div>
@@ -201,6 +213,7 @@ export default function Assistant({ api, online = true, onConnect, onImported, o
                     {busy && <div className="assistant-thinking"><span /><span /><span /><span className="thinking-label">Секунду, обрабатываю…</span></div>}
                     {answer && <p className="assistant-notice" role="status">{answer}</p>}
                     {historyError && <p className="assistant-notice" role="alert">{historyError}</p>}
+                    {draftError && <p className="assistant-notice" role="alert">{draftError}</p>}
                     {importPlan && <ImportReview plan={importPlan} onChange={setImportPlan} busy={busy} onApply={applyFiles} onRefresh={() => previewFiles(true)} onCancel={() => { setImportPlan(null); setAttachments([]); setAnswer('Импорт отменён.'); }} />}
                     {proposals.length > 0 && <div className="proposal-card">
                         <div className="proposal-heading"><span className="proposal-check">✓</span><div><h3>Точки готовы к добавлению</h3><p>Проверьте данные перед сохранением</p></div></div>
@@ -216,8 +229,9 @@ export default function Assistant({ api, online = true, onConnect, onImported, o
                     </div>}
                 </div>
                 <form className="assistant-composer" onSubmit={ask}>
-                    <label className="import-picker">Прикрепить файлы или архив<input aria-label="Файлы для создания точек" type="file" multiple accept=".car,.gis,.las,.gddf,.zip,.rar,.7z" disabled={busy || !api || !online} onChange={e => { setAttachments(Array.from(e.target.files)); setImportPlan(null); setProposals([]); e.target.value = ''; }} /></label>
-                    <p className="composer-caption">До 100 точек / 24 MiB. С ключом ИИ текст выбранных замеров передаётся провайдеру.</p>
+                    <details className="composer-attachments"><summary>Прикрепить файлы{attachments.length ? ` · ${attachments.length}` : ''}</summary>
+                    <label className="import-picker"><input aria-label="Файлы для создания точек" type="file" multiple accept=".car,.gis,.las,.gddf,.zip,.rar,.7z" disabled={busy || !api || !online} onChange={e => { setAttachments(Array.from(e.target.files)); setImportPlan(null); setProposals([]); e.target.value = ''; }} /></label>
+                    <p className="composer-caption">До 100 точек / 24 MiB. С ключом ИИ текст выбранных замеров передаётся провайдеру.</p></details>
                     {attachments.length > 0 && <p className="composer-caption">{attachments.map(f => f.name).join(', ')} <button type="button" disabled={busy} onClick={() => { setAttachments([]); setImportPlan(null); }}>Убрать файлы</button></p>}
                     <div className="mode-switch" aria-label="Задача помощника">
                         <button type="button" className={mode === 'analyze' ? 'selected' : ''} disabled={busy} onClick={() => { setMode('analyze'); setProposals([]); }}>Анализ данных</button>
@@ -246,12 +260,12 @@ export default function Assistant({ api, online = true, onConnect, onImported, o
                 {answer && <p className="assistant-notice" role="status">{answer}</p>}
             </div>}
             {view === 'settings' && <div className="assistant-page">
-                <h3>Настройки помощника</h3><p className="page-description">Подключите ИИ своим ключом или пользуйтесь демоверсией.</p>
+                <h3>Настройки помощника</h3><p className="page-description">Модель и ключ вашего провайдера.</p>
                 <fieldset className="settings-card" disabled={busy}>
-                    <legend>Искусственный интеллект</legend>
                     <label>API-ключ<input type="password" autoComplete="off" value={apiKey} placeholder="Вставьте свой API-ключ" onChange={e => { setApiKey(e.target.value); setProposals([]); }} /></label>
                     <label>Модель<input value={model} placeholder="Название модели у провайдера" onChange={e => { setModel(e.target.value); setProposals([]); }} /></label>
-                    <p className="field-hint">Пустой ключ включает деморежим. Ключ не сохраняется после перезагрузки.</p>
+                    <label className="assistant-remember"><input type="checkbox" checked={rememberApiKey} onChange={e => updateDraft({ rememberApiKey: e.target.checked })} />Запомнить API-ключ на устройстве</label>
+                    <p className="field-hint">Модель и текст запроса сохраняются автоматически. Ключ — только по галочке, локально без шифрования.</p>
                     {provider && <p className="provider-caption">Провайдер: {provider}</p>}
                 </fieldset>
                 <button className="soft-button full-width" disabled={busy} onClick={onRequestMapSettings}>Настройки подключения</button>
@@ -260,7 +274,8 @@ export default function Assistant({ api, online = true, onConnect, onImported, o
                     if (!api) connect(); else { setAnswer(''); setView('chat'); }
                 }}>Готово</button>
                 {answer && <p className="assistant-notice" role="status">{answer}</p>}
-                <p className="settings-footnote">Ключ передаётся через сервер карты провайдеру. Запрос, переписка и выборка данных используются для ответа. Выбранные файлы разбираются сервером карты; с ключом ИИ текст замеров и уточнение передаются провайдеру. Без ключа работает локальный разбор.</p>
+                {draftError && <p className="assistant-notice" role="alert">{draftError}</p>}
+                <details className="settings-footnote"><summary>Как используются данные</summary><p>Ключ передаётся через сервер карты провайдеру. Запрос, переписка и выборка данных используются для ответа. Выбранные файлы разбираются сервером карты; с ключом ИИ текст замеров и уточнение передаются провайдеру. Без ключа работает локальный разбор.</p></details>
             </div>}
         </section>
     </div>;

@@ -20,7 +20,7 @@ const assets = (await readdir('dist/assets')).filter(p => !p.endsWith('.map')).m
 const version = createHash('sha256').update(await readFile('dist/index.html')).digest('hex').slice(0, 16);
 await writeFile('dist/sw.js', `
 const CACHE = 'intaract-shell-${version}';
-const ASSETS = ${JSON.stringify(['./', './index.html', ...assets])};
+const ASSETS = ${JSON.stringify(['./', './index.html', './icon.svg', ...assets])};
 self.addEventListener('install', event => { event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS))); });
 self.addEventListener('activate', event => { event.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k.startsWith('intaract-shell-') && k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
 self.addEventListener('fetch', event => {

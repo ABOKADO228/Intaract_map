@@ -1,10 +1,40 @@
-.offline-tools {position:absolute;top:110px;left:24px;z-index:1000;display:flex;flex-wrap:wrap;gap:8px;max-width:calc(100% - 48px)}
-.offline-tools button,.offline-panel button {padding:10px 14px;border:1px solid #dce7dc;border-radius:10px;background:#fffefb;color:#37664c;cursor:pointer;font:13px 'Segoe UI',sans-serif;box-shadow:0 3px 12px #173a3410}
-.offline-tools button:hover,.offline-panel button:hover {background:#edf5ee}
-.offline-panel {padding:24px;overflow-y:auto;max-height:calc(100dvh - 40px)}
-.offline-panel header {padding:0 0 12px}
-.offline-panel input {box-sizing:border-box;width:100%;padding:10px;border:1px solid #dce7dc;border-radius:9px;margin:6px 0 12px}
-.offline-card {border:1px solid #dce7dc;border-radius:12px;padding:14px;margin:12px 0}
-.offline-card button {margin:4px 8px 0 0}
-.offline-card pre {white-space:pre-wrap;overflow-wrap:anywhere;max-height:200px;overflow:auto}
-@media(max-width:600px){.offline-tools{top:90px;left:12px;max-width:calc(100% - 24px);gap:6px}.offline-tools button{font-size:11px;padding:9px}.map-brand{max-width:calc(100% - 100px)}.map-brand small{max-width:200px}.offline-panel{padding:18px}}
+.map-menu-button,.map-bottom-actions button { min-height:48px; border:1px solid #e1e9e3; border-radius:14px; background:#fff; color:#285c48; box-shadow:0 4px 18px #173a3418; cursor:pointer; font:600 14px 'Segoe UI',system-ui,sans-serif; }
+.map-menu-button { position:absolute; top:24px; right:24px; z-index:1000; display:grid; place-items:center; width:48px; padding:12px; }
+.map-menu-button svg { width:24px; height:24px; }
+.menu-dot { position:absolute; top:7px; right:7px; width:8px; height:8px; border-radius:50%; background:#c47528; }
+.map-bottom-actions { position:absolute; bottom:30px; left:24px; z-index:1000; }
+.map-bottom-actions button { padding:12px 18px; }
+.map-bottom-actions button:disabled { opacity:.5; cursor:default; }
+.map-menu .menu-status { color:#718277; font-size:12px; margin:0 0 16px; }
+.map-menu > button { display:flex; align-items:center; justify-content:space-between; width:100%; min-height:54px; text-align:left; background:#fff; border:0; border-top:1px solid #e8eee8; border-radius:0; padding:14px 0; color:#304e3c; font-size:15px; }
+.map-menu > button:hover { color:#247663; }
+.map-section { padding:16px 0; border-top:1px solid #e5ece5; }
+.map-section > summary,.point-secondary-actions > summary { cursor:pointer; font-weight:600; color:#3e614b; }
+.map-section p { color:#728173; font-size:13px; }
+.offline-panel { overflow-y:auto; }
+.offline-panel header { margin-bottom:12px; }
+.offline-panel input { box-sizing:border-box; width:100%; padding:11px; border:1px solid #dce7dc; border-radius:9px; margin:6px 0 12px; }
+.offline-card { border:1px solid #e3ebe3; border-radius:12px; padding:14px; margin:12px 0; }
+.offline-card button,.point-secondary-actions button { margin:8px 8px 0 0; }
+.offline-card pre { white-space:pre-wrap; overflow-wrap:anywhere; max-height:200px; overflow:auto; }
+.point-secondary-actions { margin-top:16px; font-size:12px; }
+.map-status { display:flex; align-items:center; gap:12px; bottom:94px; z-index:1600; }
+.map-status button { border:0; background:transparent; color:inherit; font-size:22px; cursor:pointer; padding:4px; }
+.map-menu-button:focus-visible,.map-bottom-actions button:focus-visible { outline:3px solid #65bdb2; outline-offset:3px; }
+@media(max-width:600px) {
+    .map-menu-button { top:14px; right:14px; }
+    .map-brand { top:14px; left:14px; max-width:calc(100% - 88px); padding:9px 12px; gap:9px; }
+    .map-brand-symbol { width:32px; height:32px; border-radius:10px; }
+    .map-brand strong { font-size:13px; }
+    .map-brand small { font-size:11px; color:#718277; }
+    .map-bottom-actions { left:14px; bottom:max(22px,env(safe-area-inset-bottom)); }
+    .map-bottom-actions button { font-size:14px; max-width:200px; }
+    .map-status { left:14px; bottom:86px; max-width:calc(100% - 28px); font-size:13px; }
+    .map-settings-backdrop { padding:0; place-items:end center; }
+    .map-settings-panel { width:100%; max-height:calc(100dvh - 56px); border-radius:22px 22px 0 0; padding:22px 20px max(24px,env(safe-area-inset-bottom)); }
+    .map-settings-panel header { margin-bottom:14px; }
+    .map-settings-panel h2 { font-size:21px; }
+    .map-settings-panel input:not([type=checkbox]) { font-size:16px; }
+    .map-settings-panel button { min-height:44px; font-size:14px; }
+    .map-menu { padding-bottom:28px; }
+}

@@ -1,5 +1,6 @@
 import base64
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -83,7 +84,7 @@ ENTRY_POINT = BASE_DIR / "Карта скважин.py"
 DEFAULT_ICON_PATH = BASE_DIR / "html_templates" / "assets" / "ico.ico"
 ICON_ENV_VAR = "PYINSTALLER_ICON_PATH"
 BUILD_MODE_ENV_VAR = "PYINSTALLER_BUILD_MODE"
-APP_NAME = "Карта скважин"
+APP_NAME = "Intaract Map Desktop"
 
 
 EXCLUDED_MODULES: list[str] = [
@@ -611,8 +612,26 @@ def build():
     # обертку с латинским именем, чтобы исключить ошибки кодировки.
     entry_point = _prepare_ascii_entry_point()
 
+    version = json.loads((BASE_DIR.parents[1] / "version.json").read_text("utf-8"))["version"]
+    version_tuple = tuple(map(int, version.split("."))) + (0,)
+    version_file = BUILD_DIR / "desktop-version.txt"
+    version_file.write_text(
+        "VSVersionInfo(ffi=FixedFileInfo(filevers=" + repr(version_tuple)
+        + ", prodvers=" + repr(version_tuple)
+        + ", mask=0x3f, flags=0, OS=0x40004, fileType=1, subtype=0, date=(0, 0)), "
+        + "kids=[StringFileInfo([StringTable('040904B0', ["
+        + ", ".join("StringStruct(" + repr(key) + ", " + repr(value) + ")" for key, value in {
+            "FileDescription": APP_NAME, "ProductName": APP_NAME,
+            "FileVersion": version, "ProductVersion": version,
+            "OriginalFilename": APP_NAME + ".exe",
+        }.items())
+        + "])]), VarFileInfo([VarStruct('Translation', [1033, 1200])])])",
+        encoding="utf-8",
+    )
+
     args = [
         f"--icon={icon_path.as_posix()}",
+        f"--version-file={version_file.as_posix()}",
         "--noconfirm",
         "--clean",
         f"--{build_mode}",

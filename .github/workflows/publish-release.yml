@@ -1,0 +1,54 @@
+name: Publish one component
+
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      COMPONENT: ${{ inputs.component }}
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: release
+        name: Validate this component and tag
+        run: python3 scripts/release.py metadata "$VERSION" --component "$COMPONENT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: build-${{ inputs.component }}
+          path: output/release/${{ inputs.component }}/assets
+      - name: Verify package set and create component notes
+        run: python3 scripts/release.py checksums --component "$COMPONENT"
+      - name: Upload and publish only this component
+        env:
+          RELEASE_TITLE: ${{ steps.release.outputs.title }}
+        run: |
+          set -euo pipefail
+          tag="$COMPONENT-v$VERSION"
+          directory="output/release/$COMPONENT"
+          if gh release view "$tag" --json isDraft > "$directory/existing.json" 2>/dev/null; then
+            python3 -c 'import json,sys; assert json.load(open(sys.argv[1]))["isDraft"], "Refusing to overwrite an already published release"' "$directory/existing.json"
+            gh release edit "$tag" --notes-file "$directory/notes.md"
+          else
+            gh release create "$tag" --verify-tag --draft --title "$RELEASE_TITLE" --notes-file "$directory/notes.md"
+          fi
+          gh release upload "$tag" "$directory"/assets/* --clobber
+          python3 scripts/release.py verify-upload --component "$COMPONENT"
+          gh release edit "$tag" --draft=false --latest=false

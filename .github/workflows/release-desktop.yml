@@ -1,0 +1,116 @@
+name: Desktop CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['desktop-v*.*.*']
+    paths:
+      - 'desktop/**'
+      - 'mobile/react-webview/**'
+      - 'assets/branding/desktop.*'
+      - 'scripts/release.py'
+      - 'scripts/tests/**'
+      - '.github/workflows/release-desktop.yml'
+      - '.github/workflows/publish-release.yml'
+      - '.github/release-notes/desktop.md'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'mobile/react-webview/**'
+      - 'assets/branding/desktop.*'
+      - 'scripts/release.py'
+      - 'scripts/tests/**'
+      - '.github/workflows/release-desktop.yml'
+      - '.github/workflows/publish-release.yml'
+      - '.github/release-notes/desktop.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  PYTHONUTF8: '1'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+      signed: ${{ steps.version.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: version
+        run: python3 scripts/release.py metadata --component desktop
+      - name: Test release gates
+        run: python3 -m unittest discover -s scripts/tests
+
+  desktop:
+    needs: metadata
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: desktop/src/my_package/requirements.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/react-webview/package-lock.json
+      - name: Build shared offline map resources
+        working-directory: mobile/react-webview
+        shell: bash
+        run: |
+          npm ci
+          npm run build
+      - name: Install desktop dependencies
+        run: python -m pip install -r desktop/src/my_package/requirements.txt
+      - name: Test desktop
+        working-directory: desktop
+        shell: bash
+        run: |
+          python -B -m unittest discover -s tests
+          node tests/smoke_map_js.js
+          node --check src/my_package/html_templates/assets/js/map.js
+          node --check src/my_package/html_templates/assets/js/form.js
+      - name: Build desktop folder
+        env:
+          PYINSTALLER_BUILD_MODE: onedir
+        run: python -B desktop/src/my_package/build_exe.py
+      - name: Verify packaged EXE starts offline
+        run: python scripts/release.py smoke-desktop
+      - name: Package desktop
+        run: |
+          python scripts/release.py desktop
+          python scripts/release.py checksums --component desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-desktop
+          path: output/release/desktop/assets/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [metadata, desktop]
+    if: needs.metadata.outputs.publish == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-release.yml
+    with:
+      component: desktop
+      version: ${{ needs.metadata.outputs.version }}

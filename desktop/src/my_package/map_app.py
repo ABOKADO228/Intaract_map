@@ -162,7 +162,7 @@ class MapApp(QMainWindow):
         self.tile_manager = TileManager(data_manager.data_path, api=data_manager.api)
         self.tile_manager.api_key = self.client_settings["carto_key"]
         self.download_thread = None
-        self.current_mode = "offline"
+        self.current_mode = "online"
         self.current_bounds = None
         self.current_zoom = 12
         self.point_dialog_was_saved = False
@@ -241,7 +241,7 @@ class MapApp(QMainWindow):
             super().closeEvent(event)
 
     def setup_ui(self):
-        self.setWindowTitle("Карта скважин")
+        self.setWindowTitle("Intaract Map Desktop")
         self.resize(1200, 800)
         self.center_window()
 
@@ -262,7 +262,7 @@ class MapApp(QMainWindow):
         self.map_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         layout.addWidget(self.map_view, 1)
 
-        self.statusBar().showMessage("Карта - Готово (Офлайн режим)")
+        self.statusBar().showMessage("Карта подгружается при просмотре. Скачивание нужно только для работы без связи.")
         self.setup_toolbar(layout)
 
     def center_window(self):
@@ -326,6 +326,9 @@ class MapApp(QMainWindow):
 
         self.btn_delete_area = QPushButton("Удалить область из кэша")
         self.btn_delete_area.clicked.connect(self.remove_offline_area)
+        self.btn_clear_browsing_cache = QPushButton("Очистить временный кэш")
+        self.btn_clear_browsing_cache.setToolTip("Кэш просмотра — до 200 МБ, старые фрагменты удаляются автоматически. Скачанные области и точки сохранятся.")
+        self.btn_clear_browsing_cache.clicked.connect(self.clear_browsing_cache)
         self.btn_settings = QPushButton("Настройки карты")
         self.btn_settings.clicked.connect(self.open_settings)
 
@@ -347,6 +350,7 @@ class MapApp(QMainWindow):
             self.btn_download_visible,
             self.btn_offline_stats,
             self.btn_delete_area,
+            self.btn_clear_browsing_cache,
             self.btn_settings,
         ]
 
@@ -396,7 +400,7 @@ QLabel {
         point_label.setStyleSheet(section_label_style)
         exchange_label = QLabel("Импорт и экспорт")
         exchange_label.setStyleSheet(section_label_style)
-        map_label = QLabel("Офлайн-карта")
+        map_label = QLabel("Карта · Онлайн-просмотр без скачивания · Временный кэш до 200 МБ")
         map_label.setStyleSheet(section_label_style)
 
         for btn in point_buttons:
@@ -1288,7 +1292,7 @@ QLabel {
         progress_dialog.close()
 
         if tiles_downloaded > 0:
-            self.map_view.page().runJavaScript("offlineVectorAvailable = true; if (currentMode === 'offline') { currentMode = null; switchToOfflineLayer(); }")
+            self.map_view.page().runJavaScript("offlineVectorAvailable = true; refreshSavedMapLayer();")
             if is_visible_area:
                 message = (
                     f"Загружено {tiles_downloaded} тайлов видимой области "
@@ -1318,7 +1322,7 @@ QLabel {
         if ok and name:
             b = stats["tilesets"][name]["bounds"]
             bounds = json.dumps([[b[0], b[1]], [b[2], b[3]]])
-            self.map_view.page().runJavaScript("currentMode = null; switchToOfflineLayer(); map.fitBounds(" + bounds + ");")
+            self.map_view.page().runJavaScript("map.fitBounds(" + bounds + ");")
 
     def remove_offline_area(self):
         if not self.tile_manager.offline_tilesets:
@@ -1354,6 +1358,9 @@ QLabel {
             QMessageBox.warning(self, "Удаление области", str(exc))
             return
         if result:
+            self.map_view.page().runJavaScript(
+                "offlineVectorAvailable = " + json.dumps(bool(self.tile_manager.packages)) + "; refreshSavedMapLayer();"
+            )
             removed_tiles, removed_files = result
             QMessageBox.information(
                 self,
@@ -1376,10 +1383,17 @@ QLabel {
 
     def force_offline_mode(self):
         self.current_mode = "offline"
-        self.map_view.page().runJavaScript("switchToOfflineLayer();")
+        self.map_view.page().runJavaScript("switchToOfflineLayer(true);")
         self.statusBar().showMessage("Карта - Офлайн режим активирован")
 
     def force_online_mode(self):
         self.current_mode = "online"
         self.map_view.page().runJavaScript("switchToOnlineLayer();")
         self.statusBar().showMessage(f"{self.online_basemap['name']} - Онлайн режим активирован")
+
+    def clear_browsing_cache(self):
+        self.map_view.page().runJavaScript("""
+            IntaractOffline.browsingTileCache.clear().then(function() {
+                getBridge().browsingCacheCleared(true);
+            }).catch(function() { getBridge().browsingCacheCleared(false); });
+        """)

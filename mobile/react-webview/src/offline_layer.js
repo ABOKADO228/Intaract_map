@@ -1,9 +1,11 @@
 import * as p from 'protomaps-leaflet';
+export { createCachedTileLayer, browsingTileCache } from './cached_tiles.js';
 
 // OpenMapTiles layers, Canvas rendering and system fonts: no online fonts/sprites.
 export function createOfflineLayer(getTile, maxZoom = 14) {
     const layer = p.leafletLayer({
         url: 'https://offline.invalid/{z}/{x}/{y}.pbf', levelDiff: 0, maxDataZoom: maxZoom,
+        zIndex: 1,
         attribution: '© OpenStreetMap contributors · <a href="https://openfreemap.org">OpenFreeMap</a>',
         backgroundColor: '#f5f2e9',
         paintRules: [

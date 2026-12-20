@@ -1,0 +1,124 @@
+name: Server CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['server-v*.*.*']
+    paths:
+      - 'server/**'
+      - 'assets/branding/server.*'
+      - 'scripts/release.py'
+      - 'scripts/tests/**'
+      - '.github/workflows/release-server.yml'
+      - '.github/workflows/publish-release.yml'
+      - '.github/release-notes/server.md'
+  pull_request:
+    paths:
+      - 'server/**'
+      - 'assets/branding/server.*'
+      - 'scripts/release.py'
+      - 'scripts/tests/**'
+      - '.github/workflows/release-server.yml'
+      - '.github/workflows/publish-release.yml'
+      - '.github/release-notes/server.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  PYTHONUTF8: '1'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+      signed: ${{ steps.version.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: version
+        run: python3 scripts/release.py metadata --component server
+      - name: Test release gates
+        run: python3 -m unittest discover -s scripts/tests
+
+  server:
+    needs: metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+      POSTGRES_PASSWORD: ci-isolated-database-password
+      MAP_SERVER_PASSWORD: ci-isolated-server-password
+      MAP_PUBLISH_PORT: '18091'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            server/target
+          key: rust-linux-1.97.1-${{ hashFiles('server/Cargo.lock') }}
+      - name: Test Rust server
+        working-directory: server
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          cargo +1.97.1 fmt --all -- --check
+          cargo +1.97.1 test --locked
+          cargo +1.97.1 clippy --locked --all-targets -- -D warnings
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build server image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: server
+          platforms: linux/amd64
+          load: true
+          tags: intaract-map-server:${{ env.VERSION }}
+          build-args: VERSION=${{ env.VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Verify Docker with PostgreSQL
+        env:
+          MAP_SERVER_IMAGE: intaract-map-server:${{ env.VERSION }}
+          MAP_WEB_ORIGINS: 'null'
+        run: |
+          docker compose -f server/compose.deploy.yaml -p ci-release up -d --no-build --wait --wait-timeout 120
+          python3 scripts/release.py smoke-server
+      - name: Stop isolated test deployment
+        if: always()
+        run: docker compose -f server/compose.deploy.yaml -p ci-release down --volumes
+      - name: Package server
+        run: |
+          mkdir -p output/release/server
+          docker save -o output/release/server/server-image.tar "intaract-map-server:$VERSION"
+          python3 scripts/release.py server
+          python3 scripts/release.py checksums --component server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-server
+          path: output/release/server/assets/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [metadata, server]
+    if: needs.metadata.outputs.publish == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-release.yml
+    with:
+      component: server
+      version: ${{ needs.metadata.outputs.version }}

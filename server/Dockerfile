@@ -11,12 +11,18 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && strip /out/*
 
 FROM debian:trixie-slim AS runtime
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="Intaract Map Server" \
+      org.opencontainers.image.description="Well mapping, offline synchronization and shared data API" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.source="https://github.com/ABOKADO228/Intaract_map"
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates curl libgcc-s1 libstdc++6 \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid 10001 map \
     && useradd --uid 10001 --gid map --no-create-home --shell /usr/sbin/nologin map
 COPY --from=build /out/ /usr/local/bin/
+COPY icon.svg /usr/share/intaract-map/icon.svg
 USER 10001:10001
 WORKDIR /tmp
 ENV MAP_SERVER_BIND=0.0.0.0:8080

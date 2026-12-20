@@ -226,6 +226,7 @@ initialize_qt()
 
 try:
     from PyQt5.QtWidgets import QApplication
+    from PyQt5.QtGui import QIcon
 except ImportError as exc:
     print(f"Failed to import PyQt5: {exc}")
     print("Make sure PyQt5 and PyQtWebEngine are installed in your virtual environment!")
@@ -255,6 +256,8 @@ def ensure_offline_assets():
 def main():
     ensure_offline_assets()
     app = QApplication(sys.argv)
+    app.setApplicationName("Intaract Map Desktop")
+    app.setWindowIcon(QIcon(str(Path(RESOURCES_DIR) / "assets" / "ico.ico")))
     settings = dict(CLIENT_SETTINGS)
     while True:
         try:

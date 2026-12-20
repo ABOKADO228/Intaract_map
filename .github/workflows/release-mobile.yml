@@ -1,0 +1,139 @@
+name: Mobile CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['mobile-v*.*.*']
+    paths:
+      - 'mobile/android-app/**'
+      - 'assets/branding/mobile.*'
+      - 'scripts/release.py'
+      - 'scripts/tests/**'
+      - '.github/workflows/release-mobile.yml'
+      - '.github/workflows/publish-release.yml'
+      - '.github/release-notes/mobile.md'
+  pull_request:
+    paths:
+      - 'mobile/android-app/**'
+      - 'assets/branding/mobile.*'
+      - 'scripts/release.py'
+      - 'scripts/tests/**'
+      - '.github/workflows/release-mobile.yml'
+      - '.github/workflows/publish-release.yml'
+      - '.github/release-notes/mobile.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  PYTHONUTF8: '1'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+      signed: ${{ steps.version.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: version
+        run: python3 scripts/release.py metadata --component mobile
+      - name: Test release gates
+        run: python3 -m unittest discover -s scripts/tests
+
+  mobile:
+    needs: metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            mobile/android-app/**/*.gradle.kts
+            mobile/android-app/gradle/libs.versions.toml
+            mobile/android-app/gradle/wrapper/gradle-wrapper.properties
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          chmod +x mobile/android-app/gradlew
+      - name: Restore Android release key
+        if: github.event_name != 'pull_request' && needs.metadata.outputs.signed == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MAP_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          python3 - <<'PY'
+          import base64, os
+          from pathlib import Path
+          if not os.environ['KEYSTORE_BASE64']:
+              raise SystemExit('Missing MAP_ANDROID_KEYSTORE_BASE64 repository secret')
+          path = Path(os.environ['RUNNER_TEMP']) / 'intaract-map-release.p12'
+          path.write_bytes(base64.b64decode(os.environ['KEYSTORE_BASE64'], validate=True))
+          path.chmod(0o600)
+          with open(os.environ['GITHUB_ENV'], 'a') as handle:
+              handle.write(f'MAP_ANDROID_KEYSTORE={path}\n')
+          PY
+      - name: Build signed release APK
+        if: github.event_name != 'pull_request' && needs.metadata.outputs.signed == 'true'
+        working-directory: mobile/android-app
+        env:
+          MAP_ANDROID_STORE_PASSWORD: ${{ secrets.MAP_ANDROID_STORE_PASSWORD }}
+          MAP_ANDROID_KEY_PASSWORD: ${{ secrets.MAP_ANDROID_KEY_PASSWORD }}
+          MAP_ANDROID_KEY_ALIAS: ${{ secrets.MAP_ANDROID_KEY_ALIAS }}
+        run: |
+          : "${MAP_ANDROID_STORE_PASSWORD:?Missing Android store password}"
+          : "${MAP_ANDROID_KEY_PASSWORD:?Missing Android key password}"
+          ./gradlew --no-daemon assembleRelease testReleaseUnitTest lintRelease
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+      - name: Build debug APK for pull requests
+        if: github.event_name == 'pull_request' || needs.metadata.outputs.signed != 'true'
+        working-directory: mobile/android-app
+        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+      - name: Package Android
+        env:
+          SIGNED: ${{ needs.metadata.outputs.signed }}
+        run: |
+          if [ "$SIGNED" = true ]; then
+            python3 scripts/release.py mobile
+            python3 scripts/release.py checksums --component mobile
+          else
+            python3 scripts/release.py mobile --debug
+            python3 scripts/release.py checksums --component mobile --debug
+          fi
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/intaract-map-release.p12"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-mobile
+          path: output/release/mobile/assets/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [metadata, mobile]
+    if: needs.metadata.outputs.publish == 'true'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/publish-release.yml
+    with:
+      component: mobile
+      version: ${{ needs.metadata.outputs.version }}

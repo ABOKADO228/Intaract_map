@@ -1,41 +1,52 @@
-# CI и релизы
+# CI и независимые релизы
 
-[Запуски GitHub Actions](https://github.com/ABOKADO228/Intaract_map/actions/workflows/ci-release.yml).
+Mobile, Desktop и Server имеют отдельные версии, workflows и GitHub Releases. Успех сборки другого компонента для публикации не требуется.
 
-`CI and Release` запускается для push в `main`, pull request, тегов `vX.Y.Z`
-и вручную через **Actions → CI and Release → Run workflow**.
+| Продукт | Workflow | Источник версии | Тег | Установочный файл |
+| --- | --- | --- | --- | --- |
+| Intaract Map Mobile | [Mobile CI and Release](workflows/release-mobile.yml) | `mobile/android-app/app/build.gradle.kts` | `mobile-vX.Y.Z` | `intaract-map-mobile-vX.Y.Z-android.apk` |
+| Intaract Map Desktop | [Desktop CI and Release](workflows/release-desktop.yml) | `desktop/version.json` | `desktop-vX.Y.Z` | `intaract-map-desktop-vX.Y.Z-windows-x64.zip` |
+| Intaract Map Server | [Server CI and Release](workflows/release-server.yml) | `server/Cargo.toml` и `Cargo.lock` | `server-vX.Y.Z` | `intaract-map-server-vX.Y.Z-docker-linux-amd64.zip` |
 
-Три сборки выполняются параллельно:
+Каждый релиз содержит свою сборку, SVG-иконку и `SHA256SUMS.txt`. Версии компонентов могут различаться; API сохранён. Исторический общий `v0.0.1` остаётся доступен, его тег не переносится. Новые общие теги `vX.Y.Z` больше не запускают выпуск.
 
-- Linux: форматирование, тесты и Clippy Rust; Docker Linux amd64; проверка образа с отдельной PostgreSQL; ZIP с образом, Compose и инструкцией.
-- Windows: Python 3.12, существующие Python/JavaScript-тесты; сборка общих ресурсов офлайн-карты; PyInstaller `onedir`; проверка запуска EXE без сервера; ZIP папки приложения.
-- Android: Node.js 22, React lint/тесты/build; JDK 21, SDK 36; Android unit-тесты и lint; сборка APK и сравнение ресурсов WebView с production-сборкой. На `main` и тегах APK подписывается release-ключом; для pull request собирается debug APK без release-секретов.
+## Выпуск компонента
 
-Сборки доступны в **Artifacts** выбранного запуска 7 дней. Push в `main` и ручной
-запуск проверяют весь процесс и сохраняют артефакты. Публикация GitHub Release
-происходит только по тегу после успешного завершения всех трёх сборок.
-
-## Следующий релиз
-
-Из корня репозитория, после внесения изменений:
+Из корня репозитория обновите только нужную версию, внесите изменения в Git и отправьте соответствующий тег. Например, для Mobile:
 
 ```powershell
-python scripts/release.py set-version 0.0.2
-git add server/Cargo.toml server/Cargo.lock mobile/react-webview/package.json mobile/react-webview/package-lock.json mobile/android-app/app/build.gradle.kts
-git commit -m "chore(release): prepare v0.0.2"
-git tag v0.0.2
-git push --atomic origin main v0.0.2
+python scripts/release.py set-version 0.0.3 --component mobile
+git add mobile/android-app/app/build.gradle.kts
+git commit -m "chore(mobile): prepare 0.0.3"
+git tag mobile-v0.0.3
+git push --atomic origin main mobile-v0.0.3
 ```
 
-Команда синхронизирует версии серверного пакета, React и Android. Android
-`versionCode = major * 1000000 + minor * 1000 + patch`: `0.0.1` → `1`, `0.0.2` → `2`.
-Minor и patch должны быть от 0 до 999, общий код — от 1 до 2100000000.
-Используйте возрастающие версии; workflow проверяет совпадение тега с исходниками.
+Для Desktop используйте `--component desktop`, `desktop/version.json` и тег `desktop-v0.0.3`. Для Server — `--component server`, оба Cargo-файла и тег `server-v0.0.3`. Изменения кода и ресурсов должны быть закоммичены до создания тега.
 
-Workflow создаёт черновик, загружает три сборки и `SHA256SUMS.txt`, сравнивает
-серверные SHA-256 GitHub с локальными и публикует релиз. Повторный запуск может
-завершить загрузку в оставшийся черновик. Уже опубликованный релиз не перезаписывается.
-Существующий `v0.0.1` сохраняется; его тег не переносите.
+`set-version` меняет только выбранный компонент и запрещает уменьшение версии. Android использует `versionCode = major * 1000000 + minor * 1000 + patch`; minor и patch от 0 до 999, общий код от 1 до 2100000000. Workflow проверяет точное совпадение версии и тега.
+
+Push в `main`, pull request и ручной запуск проверяют сборку без публикации. Workflows фильтруют изменения по своим каталогам; изменение общих release-скриптов запускает проверки всех компонентов. Артефакты доступны 7 дней. Публикация происходит только при push соответствующего тега: создаётся черновик, проверяются состав файлов, размеры и SHA-256 загрузок, затем публикуется отдельный Release. Повторный запуск может завершить черновик; опубликованный релиз не перезаписывается. Общий GitHub-флаг Latest не переключается между продуктами: выбирайте релиз по его названию и префиксу тега.
+
+## Проверки и локальная упаковка
+
+- Server: Rust fmt, test и Clippy; Docker Linux amd64; проверка API, sync и повторной отправки изменений с изолированной PostgreSQL.
+- Desktop: Python и JavaScript-тесты; общие ресурсы карты; PyInstaller `onedir`; запуск EXE без сервера. EXE содержит новую иконку, название и версию в свойствах Windows.
+- Mobile: Kotlin unit-тесты, Android lint и нативный Compose/MapLibre APK; React не включается в APK. На `main` и тегах используется release-подпись, в PR — debug без секретов.
+- [Release infrastructure and web checks](workflows/ci-release.yml): тесты независимых версий и упаковки, lint/тесты/build отдельного веб-клиента.
+
+После сборки соответствующего продукта команды из корня:
+
+```powershell
+python scripts/release.py desktop
+python scripts/release.py checksums --component desktop
+python scripts/release.py mobile --debug
+python scripts/release.py checksums --component mobile --debug
+```
+
+Для подписанного APK уберите `--debug`. Для сервера сначала выполните `docker build --platform linux/amd64 --build-arg VERSION=X.Y.Z -t intaract-map-server:X.Y.Z server`, создайте `output/release/server/`, сохраните образ через `docker save -o output/release/server/server-image.tar intaract-map-server:X.Y.Z`, затем выполните `python scripts/release.py server` и `python scripts/release.py checksums --component server`.
+
+Результаты изолированы в `output/release/{mobile,desktop,server}/assets/`. Каталог assets должен содержать файлы только текущей версии; старые сборки предварительно перенесите в другое место. Для пересоздания иконок: `python scripts/build_brand_assets.py` с установленным PyQt5. Исходники SVG и PNG находятся в `assets/branding/`; генератор обновляет Windows ICO, Android legacy/adaptive/monochrome и веб-иконку.
 
 ## Android Secrets
 
@@ -43,16 +54,11 @@ Workflow создаёт черновик, загружает три сборки
 
 | Secret | Содержимое |
 | --- | --- |
-| `MAP_ANDROID_KEYSTORE_BASE64` | PKCS12-хранилище release-ключа, закодированное в base64 без переносов строк |
+| `MAP_ANDROID_KEYSTORE_BASE64` | PKCS12-хранилище release-ключа, base64 без переносов строк |
 | `MAP_ANDROID_STORE_PASSWORD` | Пароль хранилища |
 | `MAP_ANDROID_KEY_PASSWORD` | Пароль ключа |
 | `MAP_ANDROID_KEY_ALIAS` | Alias ключа (`intaract-map`) |
 
-Для обновления приложения используйте тот же ключ, которым подписан v0.0.1.
-Сохраните отдельную резервную копию хранилища и паролей. Workflow восстанавливает
-ключ только во временную папку runner, удаляет его после сборки и загружает только
-готовый APK. Pull request не получает ключ. Отдельный PAT для публикации не нужен:
-publish job использует встроенный `GITHUB_TOKEN` с `contents: write`.
+Для обновления используйте тот же ключ, которым подписана установленная версия. Идентификатор Android `com.tosha.android_app` сохранён. Workflow восстанавливает ключ во временную папку runner и удаляет после сборки; PR ключ не получает. Для публикации используется встроенный `GITHUB_TOKEN` с `contents: write`.
 
-Этот pipeline выпускает установочные файлы; установка APK на физическом телефоне
-и развёртывание сервера на хостинге остаются отдельными действиями.
+При обновлении Desktop сохраняйте каталог `data/` рядом с новым `Intaract Map Desktop.exe` и обновите ярлык. При обновлении Server сохраняйте `.env`, имя Compose-проекта и volume PostgreSQL. Установка на физическом телефоне и развёртывание сервера остаются отдельными действиями.

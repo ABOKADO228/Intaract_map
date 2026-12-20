@@ -6,17 +6,17 @@
 
 | Проект | Технологии | Документация |
 | --- | --- | --- |
-| Настольная версия | Python, PyQt5, Leaflet | [desktop/README.md](desktop/README.md) |
-| Мобильная версия | Android, Kotlin, React, Vite, Leaflet | [mobile/README.md](mobile/README.md) |
-| Сервер данных | Rust, Axum, SeaORM, PostgreSQL | [server/README.md](server/README.md) |
+| ![Desktop](assets/branding/desktop.svg) Intaract Map Desktop | Python, PyQt5, Leaflet | [desktop/README.md](desktop/README.md) |
+| ![Mobile](assets/branding/mobile.svg) Intaract Map Mobile | Android, Kotlin, Jetpack Compose, MapLibre Native | [mobile/README.md](mobile/README.md) |
+| ![Server](assets/branding/server.svg) Intaract Map Server | Rust, Axum, SeaORM, PostgreSQL | [server/README.md](server/README.md) |
 
 Требования, установка, запуск, развёртывание и тесты описаны в README соответствующего проекта.
 
 ## CI/CD
 
-[GitHub Actions](https://github.com/ABOKADO228/Intaract_map/actions/workflows/ci-release.yml) проверяет и собирает сервер, desktop и Android на push в `main` и pull request. Push тега `vX.Y.Z` автоматически публикует три готовые сборки и SHA-256 в GitHub Releases. [Настройка и выпуск следующей версии](.github/CI.md).
+[GitHub Actions](https://github.com/ABOKADO228/Intaract_map/actions) проверяет и собирает компоненты независимо. Теги `mobile-vX.Y.Z`, `desktop-vX.Y.Z` и `server-vX.Y.Z` публикуют три отдельных типа релизов с собственными версиями, сборкой, иконкой и SHA-256. Сбой одного компонента не блокирует другие. [Настройка и выпуск версии](.github/CI.md).
 
-## Релиз v0.0.1
+## Исторический общий релиз v0.0.1
 
 Готовые сборки: [GitHub Releases — v0.0.1](https://github.com/ABOKADO228/Intaract_map/releases/tag/v0.0.1).
 
@@ -30,7 +30,7 @@
 ## Организация репозитория
 
 - `desktop/` — настольное приложение, его данные, тесты и спецификация.
-- `mobile/` — Android-приложение и React-интерфейс для WebView.
+- `mobile/` — нативное Android-приложение и отдельный React веб-клиент.
 - `server/` — HTTP API, ORM-модели и перенос прежних SQLite-баз.
 
 Все проекты входят в один Git-репозиторий и собираются отдельно. Десктоп и мобильная карта используют общий сервер данных. В обе версии встроен ИИ-помощник для анализа и предложения новых точек; без ключа доступен деморежим. Переписка сохраняется по сессиям на устройстве, можно удалить выбранную сессию или всю историю. Настройка API провайдера — в [README сервера](server/README.md#ии-помощник-для-десктопа-и-мобильной-карты).
