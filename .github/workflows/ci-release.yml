@@ -1,0 +1,267 @@
+name: CI and Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+env:
+  PYTHONUTF8: '1'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
+      signed: ${{ steps.version.outputs.signed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: version
+        run: python3 scripts/release.py metadata
+      - name: Test release gates
+        run: python3 -m unittest discover -s scripts/tests
+
+  server:
+    needs: metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      VERSION: ${{ needs.metadata.outputs.version }}
+      POSTGRES_PASSWORD: ci-isolated-database-password
+      MAP_SERVER_PASSWORD: ci-isolated-server-password
+      MAP_PUBLISH_PORT: '18091'
+      MAP_WEB_ORIGINS: 'null'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            server/target
+          key: rust-linux-1.97.1-${{ hashFiles('server/Cargo.lock') }}
+      - name: Test Rust server
+        working-directory: server
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt --component clippy
+          cargo +1.97.1 fmt --all -- --check
+          cargo +1.97.1 test --locked
+          cargo +1.97.1 clippy --locked --all-targets -- -D warnings
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build server image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: server
+          platforms: linux/amd64
+          load: true
+          tags: intaract-map-server:${{ env.VERSION }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Verify Docker with PostgreSQL
+        env:
+          MAP_SERVER_IMAGE: intaract-map-server:${{ env.VERSION }}
+        run: |
+          docker compose -f server/compose.deploy.yaml -p ci-release up -d --no-build --wait --wait-timeout 120
+          python3 scripts/release.py smoke-server
+      - name: Stop isolated test deployment
+        if: always()
+        run: docker compose -f server/compose.deploy.yaml -p ci-release down --volumes
+      - name: Package server
+        run: |
+          mkdir -p output/release
+          docker save -o output/release/server-image.tar "intaract-map-server:$VERSION"
+          python3 scripts/release.py server
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-server
+          path: output/release/assets/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  desktop:
+    needs: metadata
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: desktop/src/my_package/requirements.txt
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/react-webview/package-lock.json
+      - name: Build shared offline map resources
+        working-directory: mobile/react-webview
+        shell: bash
+        run: |
+          npm ci
+          npm run build
+      - name: Install desktop dependencies
+        run: python -m pip install -r desktop/src/my_package/requirements.txt
+      - name: Test desktop
+        working-directory: desktop
+        shell: bash
+        run: |
+          python -B -m unittest discover -s tests
+          node tests/smoke_map_js.js
+          node --check src/my_package/html_templates/assets/js/map.js
+          node --check src/my_package/html_templates/assets/js/form.js
+      - name: Build desktop folder
+        env:
+          PYINSTALLER_BUILD_MODE: onedir
+        run: python -B desktop/src/my_package/build_exe.py
+      - name: Verify packaged EXE starts offline
+        run: python scripts/release.py smoke-desktop
+      - name: Package desktop
+        run: python scripts/release.py desktop
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-desktop
+          path: output/release/assets/*.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  android:
+    needs: metadata
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: mobile/react-webview/package-lock.json
+      - name: Test and build React
+        working-directory: mobile/react-webview
+        run: |
+          npm ci
+          npm run lint
+          npm test
+          npm run build
+          mkdir -p ../android-app/app/src/main/assets/web
+          cp -a dist/. ../android-app/app/src/main/assets/web/
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            mobile/android-app/**/*.gradle.kts
+            mobile/android-app/gradle/libs.versions.toml
+            mobile/android-app/gradle/wrapper/gradle-wrapper.properties
+      - name: Install Android SDK packages
+        run: |
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+          chmod +x mobile/android-app/gradlew
+      - name: Restore Android release key
+        if: needs.metadata.outputs.signed == 'true'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.MAP_ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          python3 - <<'PY'
+          import base64, os
+          from pathlib import Path
+          if not os.environ['KEYSTORE_BASE64']:
+              raise SystemExit('Missing MAP_ANDROID_KEYSTORE_BASE64 repository secret')
+          path = Path(os.environ['RUNNER_TEMP']) / 'intaract-map-release.p12'
+          path.write_bytes(base64.b64decode(os.environ['KEYSTORE_BASE64'], validate=True))
+          path.chmod(0o600)
+          with open(os.environ['GITHUB_ENV'], 'a') as handle:
+              handle.write(f'MAP_ANDROID_KEYSTORE={path}\n')
+          PY
+      - name: Build signed release APK
+        if: needs.metadata.outputs.signed == 'true'
+        working-directory: mobile/android-app
+        env:
+          MAP_ANDROID_STORE_PASSWORD: ${{ secrets.MAP_ANDROID_STORE_PASSWORD }}
+          MAP_ANDROID_KEY_PASSWORD: ${{ secrets.MAP_ANDROID_KEY_PASSWORD }}
+          MAP_ANDROID_KEY_ALIAS: ${{ secrets.MAP_ANDROID_KEY_ALIAS }}
+        run: |
+          : "${MAP_ANDROID_STORE_PASSWORD:?Missing Android store password}"
+          : "${MAP_ANDROID_KEY_PASSWORD:?Missing Android key password}"
+          ./gradlew --no-daemon assembleRelease testReleaseUnitTest lintRelease
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
+      - name: Build debug APK for pull requests
+        if: needs.metadata.outputs.signed != 'true'
+        working-directory: mobile/android-app
+        run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+      - name: Package Android
+        env:
+          SIGNED: ${{ needs.metadata.outputs.signed }}
+        run: |
+          if [ "$SIGNED" = true ]; then
+            python3 scripts/release.py android
+          else
+            python3 scripts/release.py android --debug
+          fi
+      - name: Remove temporary signing key
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/intaract-map-release.p12"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-android
+          path: output/release/assets/*.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  publish:
+    needs: [metadata, server, desktop, android]
+    if: needs.metadata.outputs.publish == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.metadata.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: build-*
+          merge-multiple: true
+          path: output/release/assets
+      - name: Create checksums and release notes
+        run: python3 scripts/release.py checksums
+      - name: Upload and publish release
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" --json isDraft > output/release/existing.json 2>/dev/null; then
+            python3 -c 'import json; assert json.load(open("output/release/existing.json"))["isDraft"], "Refusing to overwrite an already published release"'
+            gh release edit "$tag" --notes-file output/release/notes.md
+          else
+            gh release create "$tag" --verify-tag --draft --title "Intaract Map $tag" --notes-file output/release/notes.md
+          fi
+          gh release upload "$tag" output/release/assets/* --clobber
+          python3 scripts/release.py verify-upload
+          gh release edit "$tag" --draft=false --latest

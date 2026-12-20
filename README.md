@@ -12,6 +12,10 @@
 
 Требования, установка, запуск, развёртывание и тесты описаны в README соответствующего проекта.
 
+## CI/CD
+
+[GitHub Actions](https://github.com/ABOKADO228/Intaract_map/actions/workflows/ci-release.yml) проверяет и собирает сервер, desktop и Android на push в `main` и pull request. Push тега `vX.Y.Z` автоматически публикует три готовые сборки и SHA-256 в GitHub Releases. [Настройка и выпуск следующей версии](.github/CI.md).
+
 ## Релиз v0.0.1
 
 Готовые сборки: [GitHub Releases — v0.0.1](https://github.com/ABOKADO228/Intaract_map/releases/tag/v0.0.1).
