@@ -446,6 +446,10 @@ import traceback
 import base64
 from pathlib import Path
 
+for stream in (sys.stdout, sys.stderr):
+    if stream is not None and hasattr(stream, "reconfigure"):
+        stream.reconfigure(errors="backslashreplace")
+
 ENTRY_NAME = "Карта скважин.py"
 ENTRY_SOURCE_B64 = "{entry_b64}"
 

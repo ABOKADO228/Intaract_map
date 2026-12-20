@@ -183,7 +183,7 @@ jobs:
           sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
           chmod +x mobile/android-app/gradlew
       - name: Restore Android release key
-        if: needs.metadata.outputs.signed == 'true'
+        if: github.event_name != 'pull_request' && needs.metadata.outputs.signed == 'true'
         env:
           KEYSTORE_BASE64: ${{ secrets.MAP_ANDROID_KEYSTORE_BASE64 }}
         run: |
@@ -199,7 +199,7 @@ jobs:
               handle.write(f'MAP_ANDROID_KEYSTORE={path}\n')
           PY
       - name: Build signed release APK
-        if: needs.metadata.outputs.signed == 'true'
+        if: github.event_name != 'pull_request' && needs.metadata.outputs.signed == 'true'
         working-directory: mobile/android-app
         env:
           MAP_ANDROID_STORE_PASSWORD: ${{ secrets.MAP_ANDROID_STORE_PASSWORD }}
@@ -211,7 +211,7 @@ jobs:
           ./gradlew --no-daemon assembleRelease testReleaseUnitTest lintRelease
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
       - name: Build debug APK for pull requests
-        if: needs.metadata.outputs.signed != 'true'
+        if: github.event_name == 'pull_request' || needs.metadata.outputs.signed != 'true'
         working-directory: mobile/android-app
         run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
       - name: Package Android
@@ -236,7 +236,7 @@ jobs:
 
   publish:
     needs: [metadata, server, desktop, android]
-    if: needs.metadata.outputs.publish == 'true'
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.metadata.outputs.publish == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:

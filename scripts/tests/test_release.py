@@ -1,4 +1,6 @@
 import importlib.util
+import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -70,6 +72,27 @@ class ReleaseGatesTest(unittest.TestCase):
                     handle.writestr(name, "private")
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     release.verify_zip(archive)
+
+    def test_publishing_requires_matching_uploads_and_a_draft_release(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            assets = []
+            for name in release.asset_names("0.0.1") + ["SHA256SUMS.txt"]:
+                path = root / name
+                path.write_bytes(b"build bytes")
+                assets.append({"name": name, "state": "uploaded", "size": path.stat().st_size,
+                               "digest": "sha256:" + release.digest(path)})
+            remote = {"draft": True, "assets": assets}
+            with patch.object(release, "ASSETS", root), patch.dict(os.environ,
+                    {"GH_TOKEN": "test-only", "GITHUB_REPOSITORY": "owner/repo"}):
+                with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(remote).encode())):
+                    release.verify_upload("0.0.1")
+                remote["assets"][0]["digest"] = "sha256:wrong"
+                with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(remote).encode())), self.assertRaises(ValueError):
+                    release.verify_upload("0.0.1")
+                remote["draft"] = False
+                with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(remote).encode())), self.assertRaises(ValueError):
+                    release.verify_upload("0.0.1")
 
 
 if __name__ == "__main__":
