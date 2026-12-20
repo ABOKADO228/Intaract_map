@@ -218,9 +218,19 @@ def checksums(component, version, debug=False):
 
 def verify_upload(component, version):
     headers = {"Authorization": "Bearer " + os.environ["GH_TOKEN"], "Accept": "application/vnd.github+json"}
-    url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/releases/tags/{release_tag(component, version)}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
-        release = json.load(response)
+    tag = release_tag(component, version)
+    page = 1
+    # GitHub's by-tag endpoint excludes drafts. The authenticated list includes them.
+    while True:
+        url = f"https://api.github.com/repos/{os.environ['GITHUB_REPOSITORY']}/releases?per_page=100&page={page}"
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30) as response:
+            releases = json.load(response)
+        release = next((item for item in releases if item["tag_name"] == tag), None)
+        if release is not None:
+            break
+        if not releases:
+            raise ValueError(f"Release not found: {tag}")
+        page += 1
     expected = set(asset_names(component, version)) | {"SHA256SUMS.txt"}
     if not release["draft"] or {a["name"] for a in release["assets"]} != expected:
         raise ValueError(f"Expected a {component} draft with exactly its build, icon and checksums")

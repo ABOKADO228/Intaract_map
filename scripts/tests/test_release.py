@@ -158,17 +158,26 @@ class ReleaseGatesTest(unittest.TestCase):
                 for name in release.asset_names(component, "0.1.0") + ["SHA256SUMS.txt"]:
                     file = root / name; file.write_bytes(b"build bytes")
                     assets.append({"name": name, "state": "uploaded", "size": file.stat().st_size, "digest": "sha256:" + release.digest(file)})
-                remote = {"draft": True, "assets": assets}
+                remote = {"tag_name": f"{component}-v0.1.0", "draft": True, "assets": assets}
                 with patch.object(release, "ASSETS", root), patch.dict(os.environ, {"GH_TOKEN": "test-only", "GITHUB_REPOSITORY": "owner/repo"}):
-                    with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(remote).encode())) as open_url:
+                    with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps([remote]).encode())) as open_url:
                         release.verify_upload(component, "0.1.0")
-                        self.assertTrue(open_url.call_args.args[0].full_url.endswith(f"/tags/{component}-v0.1.0"))
+                        self.assertTrue(open_url.call_args.args[0].full_url.endswith("/releases?per_page=100&page=1"))
                     remote["assets"][0]["digest"] = "sha256:wrong"
-                    with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(remote).encode())), self.assertRaises(ValueError):
+                    with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps([remote]).encode())), self.assertRaises(ValueError):
                         release.verify_upload(component, "0.1.0")
                     remote["draft"] = False
-                    with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps(remote).encode())), self.assertRaises(ValueError):
+                    with patch("urllib.request.urlopen", return_value=io.BytesIO(json.dumps([remote]).encode())), self.assertRaises(ValueError):
                         release.verify_upload(component, "0.1.0")
+
+    def test_draft_lookup_paginates_and_does_not_choose_another_components_release(self):
+        pages = [[{"tag_name": "desktop-v0.1.0", "draft": True, "assets": []}], []]
+        responses = [io.BytesIO(json.dumps(page).encode()) for page in pages]
+        with patch.dict(os.environ, {"GH_TOKEN": "test-only", "GITHUB_REPOSITORY": "owner/repo"}), patch("urllib.request.urlopen", side_effect=responses) as open_url:
+            with self.assertRaisesRegex(ValueError, "mobile-v0.1.0"):
+                release.verify_upload("mobile", "0.1.0")
+            self.assertEqual(open_url.call_count, 2)
+            self.assertTrue(open_url.call_args.args[0].full_url.endswith("page=2"))
 
     def test_workflows_build_and_publish_components_without_cross_component_dependencies(self):
         for component in release.COMPONENTS:

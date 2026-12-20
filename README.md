@@ -16,6 +16,14 @@
 
 [GitHub Actions](https://github.com/ABOKADO228/Intaract_map/actions) проверяет и собирает компоненты независимо. Теги `mobile-vX.Y.Z`, `desktop-vX.Y.Z` и `server-vX.Y.Z` публикуют три отдельных типа релизов с собственными версиями, сборкой, иконкой и SHA-256. Сбой одного компонента не блокирует другие. [Настройка и выпуск версии](.github/CI.md).
 
+## Отдельные релизы 0.0.2
+
+- [Intaract Map Mobile 0.0.2](https://github.com/ABOKADO228/Intaract_map/releases/tag/mobile-v0.0.2) — нативный Android APK на Compose с сохранением полей, переносом прежних данных и новой иконкой. Обновляйте поверх установленной release-версии.
+- [Intaract Map Desktop 0.0.2](https://github.com/ABOKADO228/Intaract_map/releases/tag/desktop-v0.0.2) — Windows x64, загрузка видимых фрагментов карты и ограниченный кэш. Запускайте `Intaract Map Desktop.exe`; при обновлении сохраняйте `data/`.
+- [Intaract Map Server 0.0.2](https://github.com/ABOKADO228/Intaract_map/releases/tag/server-v0.0.2) — Docker Linux amd64 с новым названием и иконкой. При обновлении сохраняйте `.env`, имя Compose-проекта и volume PostgreSQL.
+
+Каждый релиз содержит свою сборку, иконку и контрольные суммы. Клиенты и сервер выпускаются независимо.
+
 ## Исторический общий релиз v0.0.1
 
 Готовые сборки: [GitHub Releases — v0.0.1](https://github.com/ABOKADO228/Intaract_map/releases/tag/v0.0.1).
