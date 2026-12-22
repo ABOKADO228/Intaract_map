@@ -35,7 +35,10 @@ pub(crate) fn router_with_assistant(
         .filter_map(|origin| origin.trim().parse().ok())
         .collect();
     Router::new()
-        .route("/auth/me", get(crate::accounts::me))
+        .route(
+            "/auth/me",
+            get(crate::accounts::me).put(crate::accounts::update_profile),
+        )
         .route("/auth/logout", post(crate::accounts::logout))
         .route(
             "/auth/users",

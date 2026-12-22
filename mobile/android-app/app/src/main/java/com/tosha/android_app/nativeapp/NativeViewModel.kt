@@ -31,6 +31,7 @@ internal data class NativeState(
     val attachments: List<String> = emptyList(),
     val authenticated: Boolean = false, val user: JSONObject = JSONObject(),
     val users: List<JSONObject> = emptyList(),
+    val controls: JSONObject = JSONObject().put("addPointGesture", "double_tap"),
 )
 
 internal class NativeViewModel @JvmOverloads constructor(app: Application, val db: NativeDatabase = NativeDatabase(app)) : AndroidViewModel(app) {
@@ -125,7 +126,7 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
     private fun publish(transform: (NativeState) -> NativeState = { it }) {
         mutable.value = transform(mutable.value.copy(settings = credentials.copyJson(), connection = connection.copyJson(),
             document = repo.points(server), mapDraft = repo.draft(mapKey(server)), aiDraft = ai.copyJson(),
-            history = repo.history(server), areas = repo.areas(server), attachments = attachmentPayload?.objects()?.map { it.optString("name") }.orEmpty()))
+            history = repo.history(server), areas = repo.areas(server), controls = db.json("native.controls") { JSONObject().put("addPointGesture", "double_tap") }, attachments = attachmentPayload?.objects()?.map { it.optString("name") }.orEmpty()))
     }
     fun notice(text: String) { mutable.value = mutable.value.copy(message = text) }
     private fun operation(task: suspend () -> Unit) {
@@ -227,6 +228,31 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         }
         mutable.value = mutable.value.copy(users = users)
     }
+    fun updateUser(id: String, login: String, password: String, role: String, onDone: () -> Unit) = operation {
+        val body = JSONObject().put("login", login).put("role", role)
+        if (password.isNotEmpty()) body.put("password", password)
+        withContext(Dispatchers.IO) { api().request("/auth/users/$id", body, "PUT") }
+        val user = withContext(Dispatchers.IO) { api().request("/auth/me") as JSONObject }
+        mutable.value = mutable.value.copy(user = user)
+        if (user.optString("role") == "admin") {
+            val users = withContext(Dispatchers.IO) { (api().request("/auth/users") as JSONArray).objects() }
+            mutable.value = mutable.value.copy(users = users)
+        }
+        onDone(); notice("Данные пользователя обновлены")
+    }
+    fun updateProfile(login: String, current: String, next: String, onDone: () -> Unit) = operation {
+        val body = JSONObject().put("login", login).put("current_password", current)
+        if (next.isNotEmpty()) body.put("new_password", next)
+        val user = withContext(Dispatchers.IO) { api().request("/auth/me", body, "PUT") as JSONObject }
+        credentials.put("user", user)
+        db.put(SETTINGS, credentials.copyJson().put("serverToken", if (credentials.optBoolean("rememberKeys")) credentials.optString("serverToken") else "").toString())
+        publish { it.copy(user = user) }; onDone(); notice("Профиль обновлён")
+    }
+    fun updateControl(gesture: String) {
+        require(gesture in addPointGestures.keys)
+        db.put("native.controls", JSONObject().put("addPointGesture", gesture).toString()); publish()
+    }
+    fun focusPoint(point: JSONObject) { mutable.value = mutable.value.copy(focus = listOf(point.getDouble("lat"), point.getDouble("lng"), 16.0)) }
     fun deleteUser(id: String) = operation {
         val users = withContext(Dispatchers.IO) {
             api().request("/auth/users/$id", method = "DELETE")

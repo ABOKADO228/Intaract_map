@@ -27,6 +27,8 @@ from PyQt5.QtWidgets import (
     QVBoxLayout,
     QWidget,
     QTabWidget,
+    QListWidget,
+    QListWidgetItem,
 )
 
 from bridge import Bridge
@@ -40,7 +42,7 @@ from local_tiles import LocalTileManager as TileManager
 from sync_worker import SyncWorker
 from html_json import script_json
 from local_web_page import harden_view
-from accounts_ui import UsersTab, AccountTask
+from accounts_ui import UsersTab, AccountTask, ProfileTab, ServerSettingsTab, AccountPanel
 
 
 def _first_existing(paths):
@@ -205,7 +207,11 @@ class MapApp(QMainWindow):
             return
         if getattr(self, "users_tab", None) is not None:
             allowed = (remote.identity or {}).get("role") == "admin"
+            self.admin_menu.menuAction().setVisible(allowed)
             self.tabs.setTabVisible(1, allowed)
+            self.tabs.setTabVisible(3, allowed)
+            if not allowed and self.tabs.currentWidget() in (self.users_tab, self.server_tab):
+                self.tabs.setCurrentIndex(0)
         status = "На связи" if api.online else "Офлайн"
         self.sync_button.setText(f"{status} · Ждут отправки: {api.pending_count} · Конфликты: {len(api.conflicts())}")
         if not self.point_dialog_open:
@@ -240,7 +246,7 @@ class MapApp(QMainWindow):
             self.start_sync()
 
     def closeEvent(self, event):
-        if self.logout_worker is not None or (getattr(self, "users_tab", None) is not None and self.users_tab.worker is not None):
+        if self.logout_worker is not None or any(panel.worker is not None for panel in self.findChildren(AccountPanel)):
             self.statusBar().showMessage("Дождитесь завершения операции с учётной записью.")
             event.ignore()
         elif getattr(self, "sync_worker", None) is not None:
@@ -286,14 +292,72 @@ class MapApp(QMainWindow):
             self.takeCentralWidget()
             self.tabs.addTab(central_widget, "Карта")
             self.users_tab = UsersTab(remote, self)
-            self.users_tab.session_ended.connect(self.end_session)
+            self.profile_tab = ProfileTab(remote, self)
+            self.server_tab = ServerSettingsTab(remote, self)
             self.tabs.addTab(self.users_tab, "Пользователи")
-            self.tabs.setTabVisible(1, identity.get("role") == "admin")
+            self.tabs.addTab(self.profile_tab, "Профиль")
+            self.tabs.addTab(self.server_tab, "Настройки сервера")
+            for panel in (self.users_tab, self.profile_tab, self.server_tab):
+                panel.session_ended.connect(self.end_session)
+            self.tabs.tabBar().hide()
             self.tabs.currentChanged.connect(lambda index: self.users_tab.load_users() if index == 1 else None)
             self.setCentralWidget(self.tabs)
+            self.normal_menu = self.menuBar().addMenu("Меню")
+            self.normal_menu.addAction("Карта", lambda: self.tabs.setCurrentIndex(0))
+            self.normal_menu.addAction("Профиль", lambda: self.tabs.setCurrentWidget(self.profile_tab))
+            self.normal_menu.addAction("Точки на карте", self.show_point_search)
+            self.normal_menu.addAction("Карты и синхронизация", self.show_maps_menu)
+            self.normal_menu.addSeparator()
+            self.normal_menu.addAction("Выйти / сменить сервер", self.logout)
+            self.admin_menu = self.menuBar().addMenu("Админ-меню")
+            self.admin_menu.addAction("Пользователи", lambda: self.tabs.setCurrentWidget(self.users_tab))
+            self.admin_menu.addAction("Настройки сервера", lambda: self.tabs.setCurrentWidget(self.server_tab))
+            self.admin_menu.menuAction().setVisible(identity.get("role") == "admin")
+            self.tabs.setTabVisible(1, identity.get("role") == "admin")
+            self.tabs.setTabVisible(3, identity.get("role") == "admin")
             logout = QPushButton("Выйти · " + ("Администратор" if identity.get("internal") else identity["login"]))
             logout.clicked.connect(self.logout)
             self.statusBar().addPermanentWidget(logout)
+
+    def show_point_search(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Точки на карте")
+        dialog.resize(640, 580)
+        layout = QVBoxLayout(dialog)
+        query = QLineEdit(); query.setPlaceholderText("Название, координаты, глубина или комментарий")
+        layout.addWidget(query)
+        count = QLabel(); layout.addWidget(count)
+        rows = QListWidget(); layout.addWidget(rows, 1)
+        def refresh():
+            rows.clear()
+            terms = query.text().casefold().replace("ё", "е").split()
+            points = self.data_manager.current_data
+            for point in sorted(points, key=lambda p: (p.get("name") or "").casefold()):
+                text = " ".join(str(point.get(k) or "") for k in ("id", "name", "lat", "lng", "deep", "filters", "debit", "comments")).casefold().replace("ё", "е")
+                if all(term in text for term in terms):
+                    item = QListWidgetItem(f"{point.get('name') or 'Без названия'}\n{point['lat']}, {point['lng']} · {point.get('deep') or '—'} м")
+                    item.setData(Qt.UserRole, point); rows.addItem(item)
+            count.setText(f"Найдено: {rows.count()} из {len(points)}")
+        def select(edit=False):
+            item = rows.currentItem()
+            if item is None: return
+            point = item.data(Qt.UserRole); dialog.accept(); self.tabs.setCurrentIndex(0)
+            if edit: self.edit_point(point["id"])
+            else: self.focus_map_on(point["lat"], point["lng"])
+        query.textChanged.connect(refresh); rows.itemDoubleClicked.connect(lambda _: select())
+        controls = QHBoxLayout()
+        for title, action in [("На карте", lambda: select()), ("Изменить", lambda: select(True)), ("Закрыть", dialog.reject)]:
+            button = QPushButton(title); button.clicked.connect(action); controls.addWidget(button)
+        layout.addLayout(controls); refresh(); dialog.exec_()
+
+    def show_maps_menu(self):
+        dialog = QDialog(self); dialog.setWindowTitle("Карты и синхронизация"); dialog.resize(480, 340)
+        layout = QVBoxLayout(dialog)
+        api = self.data_manager.api
+        layout.addWidget(QLabel(f"Точек: {len(self.points)} · Ждут отправки: {getattr(api, 'pending_count', 0)}"))
+        for title, action in [("Синхронизация и конфликты", self.show_sync_status), ("Скачанные карты", self.show_offline_stats), ("Скачать видимую область", self.download_visible_area), ("Очистить временный кэш", self.clear_browsing_cache)]:
+            button = QPushButton(title); button.clicked.connect(action); layout.addWidget(button)
+        dialog.exec_()
 
     def logout(self):
         if self.logout_worker is not None:
@@ -849,6 +913,10 @@ QLabel {
             return
 
         self._open_point_dialog(lat, lng, via_map_click=True)
+
+    def add_point_from_double_click(self, lat, lng):
+        if not self.point_dialog_open:
+            self._open_point_dialog(lat, lng, via_map_click=True)
 
     def edit_point(self, point_id):
         point = next((p for p in self.points if p.get("id") == point_id), None)

@@ -1215,10 +1215,18 @@ function handleAddPointClick(e) {
     }
 }
 
+if (map.doubleClickZoom) map.doubleClickZoom.disable();
+map.on('dblclick', function(e) {
+    var activeBridge = getBridge();
+    if (activeBridge && activeBridge.addPointByDoubleClick) activeBridge.addPointByDoubleClick(e.latlng.lat, e.latlng.lng);
+});
+
 function enableClickHandler() {
 if (addPointClickEnabled) {
     return;
 }
+
+
 
 map.on('click', handleAddPointClick);
 addPointClickEnabled = true;

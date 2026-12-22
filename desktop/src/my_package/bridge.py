@@ -30,6 +30,10 @@ class Bridge(QObject):
     def addPoint(self, lat, lng):
         self.parent.add_point(lat, lng)
 
+    @pyqtSlot(float, float)
+    def addPointByDoubleClick(self, lat, lng):
+        self.parent.add_point_from_double_click(lat, lng)
+
     @pyqtSlot(str)
     def removePoint(self, point_id):
         self.parent.remove_point(point_id)

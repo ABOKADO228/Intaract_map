@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import MapView from './MapView/MapView';
+import { ProfilePanel, ServerPanel, UsersPanel } from './AccountPanels';
 import { createApi } from './api';
 import { normalizeServerUrl, readMapSettings, saveMapSettings } from './map_preferences';
 import './MapSettings.css';
@@ -30,7 +31,7 @@ export default function AuthApp() {
         const check = async () => {
             try {
                 const user = await api('/auth/me');
-                if (active) { setSession(previous => previous?.serverToken === sessionToken ? { ...previous, user } : previous); if (user.role !== 'admin') setTab('map'); }
+                if (active) { setSession(previous => previous?.serverToken === sessionToken ? { ...previous, user } : previous); if (user.role !== 'admin') setTab(previous => ['admin', 'users', 'server'].includes(previous) ? 'menu' : previous); }
             } catch (e) { if (active && e.status === 401) clearSession(sessionServer, e.message); }
         };
         window.addEventListener('map-session-expired', expire);
@@ -81,55 +82,34 @@ export default function AuthApp() {
             {saved.serverToken?.startsWith('session.') && <button className="auth-resume" type="button" onClick={e => signIn(e, true)}>Продолжить сохранённую сессию</button>}
         </fieldset></form>
     </section></main>;
+    function updateIdentity(user) {
+        const next = { ...session, user }; setSession(next); saveMapSettings(localStorage, next);
+        if (user.role !== 'admin') setTab(previous => ['admin', 'users', 'server'].includes(previous) ? 'menu' : previous);
+    }
+    const showingMap = ['map', 'points', 'maps'].includes(tab);
     return <div className="account-app">
-        <nav className="account-nav" aria-label="Вкладки приложения"><button aria-current={tab === 'map' ? 'page' : undefined} onClick={() => { setTab('map'); window.dispatchEvent(new Event('resize')); }}>Карта</button>
-            {session.user.role === 'admin' && <button aria-current={tab === 'users' ? 'page' : undefined} onClick={() => setTab('users')}>Пользователи</button>}
-            <span>{session.user.internal ? 'Администратор' : session.user.login}</span><button onClick={logout}>Выйти</button>
+        <nav className="account-nav" aria-label="Меню приложения"><button onClick={() => { setTab('map'); window.dispatchEvent(new Event('resize')); }}>Карта</button><strong>Intaract Map</strong><span />
+            <button aria-current={tab === 'menu' ? 'page' : undefined} onClick={() => setTab('menu')}>Меню</button>
+            {session.user.role === 'admin' && <button aria-current={['admin', 'users', 'server'].includes(tab) ? 'page' : undefined} onClick={() => setTab('admin')}>Админ-меню</button>}
         </nav>
-        <div className="account-content" style={{ display: tab === 'map' ? 'block' : 'none' }}><MapView authenticatedSettings={session} onReconnect={logout} /></div>
-        {tab === 'users' && session.user.role === 'admin' && <Users session={session} onPasswordChanged={logout} />}
+        <div className="account-content" style={{ display: showingMap ? 'block' : 'none' }}><MapView authenticatedSettings={session} onReconnect={logout} onMenu={() => setTab('menu')} requestedPanel={tab} onPanelClose={() => setTab('map')} /></div>
+        {tab === 'menu' && <main className="users-screen map-settings-panel account-menu"><h2>Меню</h2><p>{session.user.internal ? 'Администратор сервера' : session.user.login}</p>
+            <MenuEntry title="Профиль" detail="Ваш логин и личный пароль" onClick={() => setTab('profile')} />
+            <MenuEntry title="Точки на карте" detail="Все точки, поиск и переход на карту" onClick={() => setTab('points')} />
+            <MenuEntry title="Карты и синхронизация" detail="Офлайн-области, очередь и конфликты" onClick={() => setTab('maps')} />
+            {session.user.role === 'admin' && <MenuEntry title="Админ-меню" detail="Пользователи и настройки сервера" onClick={() => setTab('admin')} />}
+            <button onClick={logout}>Выйти / сменить сервер</button>
+        </main>}
+        {tab === 'admin' && session.user.role === 'admin' && <main className="users-screen map-settings-panel account-menu"><h2>Админ-меню</h2><p>Управление доступом и параметрами сервера</p>
+            <MenuEntry title="Пользователи" detail="Создать, изменить данные или удалить" onClick={() => setTab('users')} />
+            <MenuEntry title="Настройки сервера" detail="Адрес и пароль сервера" onClick={() => setTab('server')} />
+        </main>}
+        {tab === 'profile' && <ProfilePanel key={session.user.id} session={session} onIdentity={updateIdentity} />}
+        {tab === 'users' && session.user.role === 'admin' && <UsersPanel session={session} onIdentity={updateIdentity} />}
+        {tab === 'server' && session.user.role === 'admin' && <ServerPanel session={session} onPasswordChanged={logout} />}
     </div>;
 }
 
-function Users({ session, onPasswordChanged }) {
-    const [users, setUsers] = useState([]), [login, setLogin] = useState(''), [password, setPassword] = useState(''), [role, setRole] = useState('worker');
-    const [current, setCurrent] = useState(''), [next, setNext] = useState('');
-    const [busy, setBusy] = useState(false), [message, setMessage] = useState('');
-    const api = createApi(session.serverUrl, session.serverToken);
-    useEffect(() => {
-        let active = true;
-        createApi(session.serverUrl, session.serverToken)('/auth/users').then(data => { if (active) setUsers(data); }).catch(e => { if (active) setMessage(e.message); });
-        return () => { active = false; };
-    }, [session.serverUrl, session.serverToken]);
-    async function run(action) {
-        if (busy) return;
-        setBusy(true); setMessage('');
-        try { await action(); setUsers(await api('/auth/users')); setMessage('Готово'); } catch (e) { setMessage(e.message); }
-        finally { setBusy(false); }
-    }
-    return <main className="users-screen map-settings-panel"><h2>Пользователи</h2>
-        <p>Роль «Администратор» даёт доступ к управлению пользователями.</p>
-        {message && <p role="status" className="map-settings-notice">{message}</p>}
-        <form onSubmit={e => { e.preventDefault(); void run(async () => { await api('/auth/users', { login, password, role }); setLogin(''); setPassword(''); }); }}><fieldset disabled={busy}>
-            <h3>Новый пользователь</h3><label>Логин<input required value={login} onChange={e => setLogin(e.target.value)} autoComplete="off" /></label>
-            <label>Пароль<input required type="password" value={password} onChange={e => setPassword(e.target.value)} autoComplete="new-password" /></label>
-            <label>Роль<select value={role} onChange={e => setRole(e.target.value)}><option value="worker">Работник</option><option value="admin">Администратор</option></select></label>
-            <button type="submit">Создать пользователя</button>
-        </fieldset></form>
-        <h3>Учётные записи</h3><button disabled={busy} onClick={() => run(async () => {})}>Обновить</button>
-        {users.map(user => <article className="account-row" key={user.id}><strong>{user.login}</strong>
-            <select aria-label={`Роль ${user.login}`} disabled={busy} value={user.role} onChange={e => { const role = e.target.value; void run(() => api(`/auth/users/${user.id}`, { role }, 'PUT')); }}><option value="worker">Работник</option><option value="admin">Администратор</option></select>
-            <button disabled={busy} onClick={() => { if (window.confirm(`Удалить ${user.login} и завершить все его сессии?`)) void run(() => api(`/auth/users/${user.id}`, undefined, 'DELETE')); }}>Удалить</button>
-        </article>)}
-        {session.user.internal && <form onSubmit={async e => {
-            e.preventDefault(); if (busy) return; setBusy(true); setMessage('');
-            try { await api('/auth/server-password', { current_password: current, new_password: next }, 'PUT'); setCurrent(''); setNext(''); await onPasswordChanged(); }
-            catch (e) { setMessage(e.message); } finally { setBusy(false); }
-        }}><fieldset disabled={busy}><h3>Пароль сервера</h3>
-            <p>Все входы по паролю сервера будут завершены. Потребуется войти с новым паролем.</p>
-            <label>Текущий пароль<input required type="password" value={current} onChange={e => setCurrent(e.target.value)} autoComplete="current-password" /></label>
-            <label>Новый пароль<input required type="password" value={next} onChange={e => setNext(e.target.value)} autoComplete="new-password" /></label>
-            <button type="submit">Изменить пароль сервера</button>
-        </fieldset></form>}
-    </main>;
+function MenuEntry({ title, detail, onClick }) {
+    return <button className="account-menu-entry" onClick={onClick}><div><strong>{title}</strong><small>{detail}</small></div><span aria-hidden="true">›</span></button>;
 }

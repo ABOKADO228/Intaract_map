@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src/my_package"))
 from PyQt5.QtCore import QElapsedTimer
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QDialog
-from accounts_ui import LoginDialog, UsersTab
+from accounts_ui import LoginDialog, UsersTab, ServerSettingsTab
 from api_client import ApiClient
 import requests
 
@@ -70,7 +70,10 @@ class AccountsUiTest(unittest.TestCase):
         self.addCleanup(admin.deleteLater)
         self.assertFalse(hasattr(admin, "current"))
         api.identity = {"role": "admin", "internal": True}
-        internal = UsersTab(api)
+        internal_users = UsersTab(api)
+        self.addCleanup(internal_users.deleteLater)
+        self.assertFalse(hasattr(internal_users, "current"))
+        internal = ServerSettingsTab(api)
         self.addCleanup(internal.deleteLater)
         internal.current.setText("old")
         internal.new.setText("new")

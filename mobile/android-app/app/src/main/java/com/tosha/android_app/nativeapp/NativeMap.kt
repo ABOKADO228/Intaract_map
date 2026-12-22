@@ -1,6 +1,10 @@
 package com.tosha.android_app.nativeapp
 
 import android.graphics.Color
+import android.graphics.PointF
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ViewConfiguration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -10,6 +14,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -34,6 +40,7 @@ import org.maplibre.geojson.Point
 
 /** Native GPU map hosted by Compose; no HTML, JavaScript or WebView renderer. */
 @Composable
+@android.annotation.SuppressLint("ClickableViewAccessibility") // Observe gestures; MapLibre retains its own click/accessibility handling.
 internal fun NativeMap(vm: NativeViewModel, state: NativeState, modifier: Modifier, onPoint: (JSONObject) -> Unit, onNew: () -> Unit) {
     val context = LocalContext.current
     val owner = LocalLifecycleOwner.current
@@ -72,11 +79,44 @@ internal fun NativeMap(vm: NativeViewModel, state: NativeState, modifier: Modifi
                 val hit = ready.queryRenderedFeatures(ready.projection.toScreenLocation(location), "wells").firstOrNull()
                 val id = hit?.getStringProperty("pointId")
                 val point = latestState.document.getJSONObject("points").optJSONObject(id ?: "")
-                if (point != null) { latestPoint(point); true } else false
+                if (point != null) { latestPoint(point); true }
+                else if (latestState.controls.optString("addPointGesture", "double_tap") == "tap") {
+                    vm.centerLat = location.latitude; vm.centerLng = location.longitude; latestNew(); true
+                } else false
             }
-            ready.addOnMapLongClickListener { location -> vm.centerLat = location.latitude; vm.centerLng = location.longitude; latestNew(); true }
+            ready.addOnMapLongClickListener { location ->
+                if (latestState.controls.optString("addPointGesture", "double_tap") == "long_press") {
+                    vm.centerLat = location.latitude; vm.centerLng = location.longitude; latestNew(); true
+                } else false
+            }
+            val slop = ViewConfiguration.get(context).scaledTouchSlop
+            var doubleTap = false
+            var origin = PointF()
+            val detector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(event: MotionEvent) = true
+                override fun onDoubleTap(event: MotionEvent): Boolean { doubleTap = true; origin = PointF(event.x, event.y); return true }
+                override fun onDoubleTapEvent(event: MotionEvent): Boolean {
+                    if (event.pointerCount > 1 || kotlin.math.abs(event.x - origin.x) > slop || kotlin.math.abs(event.y - origin.y) > slop) doubleTap = false
+                    if (event.actionMasked == MotionEvent.ACTION_UP && doubleTap && latestState.controls.optString("addPointGesture", "double_tap") == "double_tap") {
+                        doubleTap = false
+                        val hit = ready.queryRenderedFeatures(PointF(event.x, event.y), "wells").firstOrNull()
+                        if (hit == null) {
+                            val location = ready.projection.fromScreenLocation(PointF(event.x, event.y))
+                            vm.centerLat = location.latitude; vm.centerLng = location.longitude; latestNew()
+                        }
+                    }
+                    return false
+                }
+            })
+            detector.setIsLongpressEnabled(false)
+            view.setOnTouchListener { _, event -> detector.onTouchEvent(event); false }
         }
-        onDispose { owner.lifecycle.removeObserver(observer); view.onPause(); view.onStop(); view.onDestroy() }
+        onDispose { owner.lifecycle.removeObserver(observer); view.setOnTouchListener(null); view.onPause(); view.onStop(); view.onDestroy() }
+    }
+    LaunchedEffect(map, state.controls.optString("addPointGesture", "double_tap")) {
+        val addingWithDoubleTap = state.controls.optString("addPointGesture", "double_tap") == "double_tap"
+        map?.uiSettings?.isDoubleTapGesturesEnabled = !addingWithDoubleTap
+        map?.uiSettings?.isQuickZoomGesturesEnabled = !addingWithDoubleTap
     }
     val areaSignature = state.areas.joinToString { it.getString("id") }
     LaunchedEffect(map, areaSignature) {
@@ -95,7 +135,7 @@ internal fun NativeMap(vm: NativeViewModel, state: NativeState, modifier: Modifi
     LaunchedEffect(state.focus, map) {
         state.focus?.let { map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it[0], it[1]), it[2])) }
     }
-    AndroidView(factory = { view }, modifier = modifier)
+    AndroidView(factory = { view }, modifier = modifier.semantics { contentDescription = "Карта" })
 }
 
 private fun pointFeatures(document: JSONObject): FeatureCollection = FeatureCollection.fromFeatures(

@@ -93,10 +93,13 @@ class PointDialogLifecycleTest(unittest.TestCase):
     def test_account_tabs_show_users_for_admin_and_password_change_only_for_internal(self):
         manager = self.window.data_manager
         for role, internal in [("worker", False), ("admin", False), ("admin", True)]:
+            manager.api.base_url = "https://map.example"
             manager.api.identity = {"id": "fixture", "login": "fixture", "role": role, "internal": internal}
             window = MapApp(manager)
             self.assertEqual(window.tabs.isTabVisible(1), role == "admin")
-            self.assertEqual(hasattr(window.users_tab, "current"), internal)
+            self.assertFalse(hasattr(window.users_tab, "current"))
+            self.assertEqual(hasattr(window.server_tab, "current"), internal)
+            self.assertEqual(window.admin_menu.menuAction().isVisible(), role == "admin")
             window.close()
 
     def test_export_dialog_selects_legacy_archive(self):

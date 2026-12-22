@@ -114,6 +114,7 @@ TileLayer.extend = function(props) {
 const addedViaBridge = [];
 const bridge = {
   addPoint: (lat, lng) => addedViaBridge.push([lat, lng]),
+  addPointByDoubleClick: (lat, lng) => addedViaBridge.push([lat, lng]),
   switchToOfflineMode: () => {},
   switchToOnlineMode: () => {},
   changeColor: () => {}
@@ -235,6 +236,9 @@ assert.deepStrictEqual(addedViaBridge, [[10, 20]], 'add click handler must not d
 context.disableClickHandler();
 mapObject.fire('click', { latlng: { lat: 11, lng: 21 } });
 assert.deepStrictEqual(addedViaBridge, [[10, 20]], 'disableClickHandler must remove add handler');
+
+mapObject.fire('dblclick', { latlng: { lat: 12, lng: 22 } });
+assert.deepStrictEqual(addedViaBridge, [[10, 20], [12, 22]], 'double click must add a point outside manual add mode');
 
 context.removeMarker('q2');
 assert.strictEqual(context.markerData.length, 2, 'removeMarker must remove only selected point');

@@ -51,7 +51,7 @@ internal fun NativeApp(vm: NativeViewModel) {
     }
     LaunchedEffect(state.message, state.authenticated) { if (state.authenticated && state.message.isNotBlank()) { snackbar.showSnackbar(state.message, withDismissAction = true); vm.notice("") } }
     LaunchedEffect(state.authenticated, state.user.optString("role")) {
-        if (!state.authenticated || (screen == "users" && state.user.optString("role") != "admin")) screen = "map"
+        if (!state.authenticated || (screen in listOf("users", "admin", "server") && state.user.optString("role") != "admin")) screen = "map"
     }
     LaunchedEffect(state.settings.optString("serverUrl")) {
         if (state.settings.optString("serverUrl").isBlank()) screen = "connection"
@@ -59,7 +59,7 @@ internal fun NativeApp(vm: NativeViewModel) {
     }
     BackHandler(screen != "map" && !state.busy) {
         if (screen == "point") vm.updateMap(JSONObject().put("editorOpen", false))
-        close()
+        screen = when (screen) { "users", "server" -> "admin"; "controls" -> "settings"; "profile", "points", "maps", "settings", "admin" -> "menu"; else -> "map" }
     }
     if (!state.authenticated) {
         MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF247663), onPrimary = Color.White, surface = Color.White, onSurface = Color(0xFF243D35), outline = Color(0xFFB7CBBE))) {
@@ -92,6 +92,7 @@ internal fun NativeApp(vm: NativeViewModel) {
         outline = Color(0xFF93A89B), outlineVariant = Color(0xFFDCE6DF),
     )) {
         Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize()) {
             NativeMap(vm, state, Modifier.fillMaxSize(), { openPoint(it) }, { openPoint(null) })
             Surface(shape = MaterialTheme.shapes.large, tonalElevation = 2.dp, modifier = Modifier.statusBarsPadding().padding(16.dp).align(Alignment.TopStart)) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -106,27 +107,43 @@ internal fun NativeApp(vm: NativeViewModel) {
                 }) { Text(if (state.mapDraft.nullableObject("point") == null) "＋ Точка" else "✎ Черновик") }
                 Button(onClick = { vm.restoreImport(); screen = "assistant" }) { Text("Помощник") }
             }
-            SnackbarHost(snackbar, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 80.dp))
         }
-        if (screen != "map") ModalBottomSheet(onDismissRequest = {
-            if (!state.busy) { if (screen == "point") vm.updateMap(JSONObject().put("editorOpen", false)); close() }
-        }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding().then(if (screen == "assistant") Modifier else Modifier.verticalScroll(sheetScroll)).padding(horizontal = 20.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        val fullPage = screen in listOf("menu", "admin", "profile", "users", "server", "points", "maps", "settings", "controls", "connection")
+        val pageContent: @Composable () -> Unit = {
+            Column(Modifier.fillMaxWidth().then(if (fullPage) Modifier.fillMaxSize().safeDrawingPadding() else Modifier.fillMaxHeight(0.92f)).imePadding().then(if (screen in listOf("assistant", "points")) Modifier else Modifier.verticalScroll(sheetScroll)).padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(when (screen) { "menu" -> "Меню"; "users" -> "Пользователи"; "connection" -> "Подключение"; "maps" -> "Карты и синхронизация"; "point" -> "Точка"; "points" -> "Точки на карте"; else -> "Помощник" }, style = MaterialTheme.typography.titleLarge)
-                    TextButton(onClick = { if (screen == "point") vm.updateMap(JSONObject().put("editorOpen", false)); close() }, enabled = !state.busy) { Text("Закрыть") }
+                    if (fullPage && screen != "menu") TextButton(onClick = { screen = when (screen) { "users", "server" -> "admin"; "controls" -> "settings"; else -> "menu" } }, enabled = !state.busy) { Text("‹ Назад") }
+                    if (!fullPage || screen == "menu") Text("Intaract Map", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    TextButton(onClick = { if (screen == "point") vm.updateMap(JSONObject().put("editorOpen", false)); close() }, enabled = !state.busy) { Text(if (fullPage) "На карту" else "Закрыть") }
                 }
+                Text(when (screen) { "menu" -> "Меню"; "admin" -> "Админ-меню"; "profile" -> "Профиль"; "settings" -> "Настройки"; "controls" -> "Управление"; "server" -> "Настройки сервера"; "users" -> "Пользователи"; "connection" -> "Подключение"; "maps" -> "Карты и синхронизация"; "point" -> "Точка"; "points" -> "Точки на карте"; else -> "Помощник" }, style = MaterialTheme.typography.headlineSmall)
                 if (state.busy || state.syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 when (screen) {
                     "menu" -> {
-                        Text("${state.document.getJSONObject("pending").length()} изменений ждут синхронизации", style = MaterialTheme.typography.bodySmall)
-                        Text(if (state.user.optBoolean("internal")) "Администратор" else "${state.user.optString("login")} · ${if (state.user.optString("role") == "admin") "Администратор" else "Работник"}")
-                        if (state.user.optString("role") == "admin") MenuRow("Пользователи", !state.busy) { screen = "users"; vm.loadUsers() }
-                        MenuRow("Выйти / сменить сервер", !state.busy) { vm.logout() }
-                        MenuRow("Точки на карте") { screen = "points" }
-                        MenuRow("Карты и синхронизация") { screen = "maps" }
-                        MenuRow("Новая точка", !state.busy) { openPoint(null) }
+                        Text(if (state.user.optBoolean("internal")) "Администратор сервера" else state.user.optString("login"), style = MaterialTheme.typography.headlineSmall)
+                        Text("${if (state.online) "На связи" else "Офлайн"} · ${state.document.getJSONObject("points").length()} точек", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(8.dp))
+                        NavigationCard("○", "Профиль", "Ваш логин и личный пароль", !state.busy) { screen = "profile" }
+                        NavigationCard("⌖", "Точки на карте", "Все точки, поиск и переход на карту") { screen = "points" }
+                        NavigationCard("↻", "Карты и синхронизация", "Офлайн-области · ${state.document.getJSONObject("pending").length()} изменений в очереди") { screen = "maps" }
+                        NavigationCard("⚙", "Настройки", "Управление картой и жесты") { screen = "settings" }
+                        if (state.user.optString("role") == "admin") {
+                            Spacer(Modifier.height(8.dp))
+                            Text("АДМИНИСТРИРОВАНИЕ", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            NavigationCard("◇", "Админ-меню", "Пользователи и настройки сервера", !state.busy) { screen = "admin" }
+                        }
+                        OutlinedButton(onClick = vm::logout, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Выйти / сменить сервер") }
                     }
+                    "admin" -> if (state.user.optString("role") == "admin") {
+                        Text("Управление доступом", style = MaterialTheme.typography.headlineSmall)
+                        Text("Учётные записи и параметры вашего сервера", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        NavigationCard("○", "Пользователи", "Создать, изменить данные или удалить", !state.busy) { screen = "users"; vm.loadUsers() }
+                        NavigationCard("⚙", "Настройки сервера", "Адрес и пароль сервера", !state.busy) { screen = "server" }
+                    }
+                    "profile" -> ProfileScreen(state, vm)
+                    "server" -> if (state.user.optString("role") == "admin") ServerSettingsScreen(state, vm)
+                    "settings" -> NavigationCard("⌖", "Управление", "Жест добавления точки на карту") { screen = "controls" }
+                    "controls" -> ControlsScreen(state, vm)
                     "connection" -> {
                         Text("Для смены учётной записи или сервера выйдите и авторизуйтесь снова.")
                         Button(onClick = vm::logout, enabled = !state.busy) { Text("Выйти") }
@@ -143,15 +160,7 @@ internal fun NativeApp(vm: NativeViewModel) {
                             if (point.optString("id").isNotBlank()) TextButton(onClick = { confirm = "Удалить точку?" to { vm.deletePoint(close) } }, enabled = !state.busy) { Text("Удалить точку") }
                         }
                     }
-                    "points" -> {
-                        if (state.document.getJSONObject("points").length() == 0) Text("Пока нет точек. Добавьте новую или подключите сервер.")
-                        for ((_, raw) in state.document.getJSONObject("points").items()) {
-                            val p = raw as JSONObject
-                            OutlinedCard(onClick = { openPoint(p) }, modifier = Modifier.fillMaxWidth()) {
-                                Column(Modifier.padding(14.dp)) { Text(p.textValue("name").ifBlank { "Без названия" }); Text("${p.getDouble("lat")}, ${p.getDouble("lng")} · ${p.textValue("deep")} м", style = MaterialTheme.typography.bodySmall) }
-                            }
-                        }
-                    }
+                    "points" -> PointsScreen(state, { point -> vm.focusPoint(point); close() }, { point -> openPoint(point) })
                     "maps" -> {
                         Text(if (state.online) "На связи" else "Офлайн: изменения сохраняются на устройстве")
                         if (state.syncError.isNotBlank()) Text(state.syncError, style = MaterialTheme.typography.bodySmall)
@@ -209,7 +218,15 @@ internal fun NativeApp(vm: NativeViewModel) {
                 }
             }
         }
+        if (screen != "map") {
+            if (fullPage) Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLow) { pageContent() }
+            else ModalBottomSheet(onDismissRequest = {
+                if (!state.busy) { if (screen == "point") vm.updateMap(JSONObject().put("editorOpen", false)); close() }
+            }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) { pageContent() }
+        }
+        SnackbarHost(snackbar, Modifier.align(if (fullPage) Alignment.BottomCenter else Alignment.TopCenter).then(if (fullPage) Modifier.navigationBarsPadding().imePadding() else Modifier.statusBarsPadding().padding(top = 80.dp)).padding(16.dp))
         confirm?.let { (message, action) -> AlertDialog(onDismissRequest = { confirm = null }, text = { Text(message) }, confirmButton = { TextButton(onClick = { confirm = null; action() }) { Text("Подтвердить") } }, dismissButton = { TextButton(onClick = { confirm = null }) { Text("Отмена") } }) }
+        }
     }
 }
 
@@ -296,40 +313,6 @@ private fun ConnectionFields(state: NativeState, vm: NativeViewModel, onDone: ()
     Field(if (mode == "internal") "Пароль сервера" else "Пароль пользователя", state.connection.optString("password"), secret = true, enabled = !state.busy) { vm.updateConnection("password", it) }
     Toggle("Запомнить сессию на этом устройстве", state.connection.optBoolean("rememberKeys")) { vm.updateConnection("rememberKeys", it) }
     Button(onClick = { vm.applyConnection(onDone) }, enabled = state.ready && !state.busy, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Войти") }
-}
-
-@Composable
-private fun UsersScreen(state: NativeState, vm: NativeViewModel, confirm: (String, () -> Unit) -> Unit) {
-    var login by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var role by remember { mutableStateOf("worker") }
-    Text("Новый пользователь", style = MaterialTheme.typography.titleMedium)
-    Field("Логин", login, enabled = !state.busy) { login = it }
-    Field("Пароль", password, secret = true, enabled = !state.busy) { password = it }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = role == "worker", enabled = !state.busy, onClick = { role = "worker" }, label = { Text("Работник") })
-        FilterChip(selected = role == "admin", enabled = !state.busy, onClick = { role = "admin" }, label = { Text("Администратор") })
-    }
-    Button(onClick = { vm.createUser(login, password, role) { login = ""; password = "" } }, enabled = !state.busy && login.isNotBlank() && password.isNotBlank()) { Text("Создать пользователя") }
-    OutlinedButton(onClick = vm::loadUsers, enabled = !state.busy) { Text("Обновить список") }
-    for (user in state.users) OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
-            Text(user.getString("login"), style = MaterialTheme.typography.titleMedium)
-            Text(if (user.getString("role") == "admin") "Администратор" else "Работник")
-            TextButton(onClick = { vm.userRole(user.getString("id"), if (user.getString("role") == "admin") "worker" else "admin") }, enabled = !state.busy) { Text("Изменить роль") }
-            TextButton(onClick = { confirm("Удалить ${user.getString("login")} и завершить все его сессии?") { vm.deleteUser(user.getString("id")) } }, enabled = !state.busy) { Text("Удалить") }
-        }
-    }
-    if (state.user.optBoolean("internal")) {
-        var current by remember { mutableStateOf("") }
-        var next by remember { mutableStateOf("") }
-        HorizontalDivider()
-        Text("Пароль сервера", style = MaterialTheme.typography.titleMedium)
-        Text("Все входы по паролю сервера будут завершены. Потребуется войти с новым паролем.", style = MaterialTheme.typography.bodySmall)
-        Field("Текущий пароль сервера", current, secret = true, enabled = !state.busy) { current = it }
-        Field("Новый пароль сервера", next, secret = true, enabled = !state.busy) { next = it }
-        Button(onClick = { vm.changeServerPassword(current, next) }, enabled = !state.busy && current.isNotBlank() && next.isNotBlank()) { Text("Изменить пароль сервера") }
-    }
 }
 
 @Composable private fun MenuRow(label: String, enabled: Boolean = true, action: () -> Unit) { TextButton(onClick = action, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(label, Modifier.fillMaxWidth()) } }

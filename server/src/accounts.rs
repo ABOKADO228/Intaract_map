@@ -289,13 +289,8 @@ fn validate_role(role: &str) -> Result<()> {
         Err(bad("Выберите роль admin или worker."))
     }
 }
-pub(crate) async fn create_user(
-    State(state): State<AppState>,
-    Extension(identity): Extension<Identity>,
-    Json(body): Json<NewUser>,
-) -> Result<(StatusCode, Json<Identity>)> {
-    identity.admin()?;
-    let login = body.login.trim().to_lowercase();
+fn normalize_login(value: &str) -> Result<String> {
+    let login = value.trim().to_lowercase();
     if login.is_empty()
         || login.len() > 128
         || login == INTERNAL
@@ -305,6 +300,15 @@ pub(crate) async fn create_user(
             "Логин: до 128 байт, без пробелов; internal зарезервирован.",
         ));
     }
+    Ok(login)
+}
+pub(crate) async fn create_user(
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+    Json(body): Json<NewUser>,
+) -> Result<(StatusCode, Json<Identity>)> {
+    identity.admin()?;
+    let login = normalize_login(&body.login)?;
     validate_role(&body.role)?;
     validate_password(&body.password)?;
     let user = account::ActiveModel {
@@ -319,7 +323,9 @@ pub(crate) async fn create_user(
 }
 #[derive(Deserialize)]
 pub(crate) struct Role {
-    role: String,
+    role: Option<String>,
+    login: Option<String>,
+    password: Option<String>,
 }
 pub(crate) async fn set_role(
     State(state): State<AppState>,
@@ -328,15 +334,131 @@ pub(crate) async fn set_role(
     Json(body): Json<Role>,
 ) -> Result<Json<Value>> {
     identity.admin()?;
-    validate_role(&body.role)?;
+    if id == INTERNAL {
+        return Err(forbidden());
+    }
+    if body.role.is_none() && body.login.is_none() && body.password.is_none() {
+        return Err(bad("Укажите новые данные пользователя."));
+    }
+    if let Some(role) = &body.role {
+        validate_role(role)?;
+    }
+    let login = body.login.as_deref().map(normalize_login).transpose()?;
+    let password_hash = if let Some(password) = body.password {
+        validate_password(&password)?;
+        Some(hash(password).await?)
+    } else {
+        None
+    };
     let user = account::Entity::find_by_id(id)
         .one(&state.db)
         .await?
         .ok_or_else(missing)?;
-    let mut model: account::ActiveModel = user.into();
-    model.role = Set(body.role);
-    model.update(&state.db).await?;
+    let tx = state.db.begin().await?;
+    let mut model = account::ActiveModel {
+        ..Default::default()
+    };
+    if let Some(role) = body.role {
+        model.role = Set(role);
+    }
+    if let Some(login) = login {
+        model.login = Set(login);
+    }
+    let reset = password_hash.is_some();
+    if let Some(password_hash) = password_hash {
+        model.password_hash = Set(password_hash);
+    }
+    let changed = account::Entity::update_many()
+        .set(model)
+        .filter(account::Column::Id.eq(&user.id))
+        .filter(account::Column::PasswordHash.eq(user.password_hash))
+        .exec(&tx)
+        .await?;
+    if changed.rows_affected != 1 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Учётная запись изменилась. Обновите список.".into(),
+        ));
+    }
+    if reset {
+        session::Entity::delete_many()
+            .filter(session::Column::UserId.eq(&user.id))
+            .exec(&tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(Json(json!({"ok":true})))
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ProfileChange {
+    login: String,
+    current_password: String,
+    new_password: Option<String>,
+}
+pub(crate) async fn update_profile(
+    State(state): State<AppState>,
+    Extension(identity): Extension<Identity>,
+    headers: HeaderMap,
+    Json(body): Json<ProfileChange>,
+) -> Result<Json<Identity>> {
+    if identity.internal {
+        return Err(forbidden());
+    }
+    let login = normalize_login(&body.login)?;
+    validate_password(&body.current_password)?;
+    let user = account::Entity::find_by_id(&identity.id)
+        .one(&state.db)
+        .await?
+        .ok_or_else(unauthorized)?;
+    if !verify(body.current_password, user.password_hash.clone()).await? {
+        return Err(bad("Неверный текущий пароль."));
+    }
+    let password_hash = if let Some(password) = body.new_password {
+        validate_password(&password)?;
+        Some(hash(password).await?)
+    } else {
+        None
+    };
+    let tx = state.db.begin().await?;
+    let mut model = account::ActiveModel {
+        login: Set(login),
+        ..Default::default()
+    };
+    let reset = password_hash.is_some();
+    if let Some(password_hash) = password_hash {
+        model.password_hash = Set(password_hash);
+    }
+    let changed = account::Entity::update_many()
+        .set(model)
+        .filter(account::Column::Id.eq(&identity.id))
+        .filter(account::Column::PasswordHash.eq(user.password_hash))
+        .exec(&tx)
+        .await?;
+    if changed.rows_affected != 1 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "Учётная запись изменилась. Войдите снова.".into(),
+        ));
+    }
+    if reset {
+        let token = headers
+            .get("Authorization")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|h| h.strip_prefix("Bearer "))
+            .ok_or_else(unauthorized)?;
+        session::Entity::delete_many()
+            .filter(session::Column::UserId.eq(&identity.id))
+            .filter(session::Column::TokenHash.ne(crate::digest(token.as_bytes())))
+            .exec(&tx)
+            .await?;
+    }
+    let current = account::Entity::find_by_id(&identity.id)
+        .one(&tx)
+        .await?
+        .ok_or_else(unauthorized)?;
+    tx.commit().await?;
+    Ok(Json(Identity::user(current)))
 }
 pub(crate) async fn delete_user(
     State(state): State<AppState>,

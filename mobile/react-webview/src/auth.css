@@ -31,3 +31,12 @@
 .account-row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin:12px 0; padding:12px 0; border-bottom:1px solid #dce7dc; }
 .account-row strong { flex:1; overflow-wrap:anywhere; }
 .map-settings-panel select { max-width:100%; padding:10px; border:1px solid #dce7dc; border-radius:8px; font:inherit; color:inherit; background:white; }
+.account-menu .account-menu-entry { display:flex; align-items:center; justify-content:space-between; width:100%; padding:20px; margin:12px 0; text-align:left; background:#f7faf8; border-color:#dfe9e3; border-radius:16px; }
+.account-menu-entry strong { display:block; font-size:16px; color:#274b3a; }
+.account-menu-entry small { display:block; margin-top:6px; color:#73867c; }
+.account-menu-entry > span { font-size:24px; }
+.account-row-info { flex:1; min-width:140px; }
+.account-row-info strong, .account-row-info small { display:block; }
+.account-row-info small { color:#73867c; margin-top:6px; }
+.user-editor { border:1px solid #dce7dc; border-radius:14px; padding:16px; margin:18px 0; background:#f6faf7; }
+.point-search { width:min(760px,100%); }

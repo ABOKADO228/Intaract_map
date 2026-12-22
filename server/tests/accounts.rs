@@ -12,6 +12,8 @@ use sea_orm::{ActiveModelTrait, ConnectOptions, Database, DatabaseConnection, En
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+static TEST_LOCK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 async fn setup() -> (Router, DatabaseConnection) {
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.max_connections(1).sqlx_logging(false);
@@ -80,6 +82,7 @@ async fn create(app: &Router, root: &str, login: &str, role: &str) -> String {
 
 #[tokio::test]
 async fn deletion_revokes_every_session_and_recreated_login_does_not_restore_them() {
+    let _guard = TEST_LOCK.acquire().await.unwrap();
     let (app, db) = setup().await;
     let root = login(&app, "internal", "", "server-old").await;
     let id = create(&app, &root, "Alice", "worker").await;
@@ -154,6 +157,7 @@ async fn deletion_revokes_every_session_and_recreated_login_does_not_restore_the
 
 #[tokio::test]
 async fn server_checks_roles_on_every_request_and_only_internal_changes_server_password() {
+    let _guard = TEST_LOCK.acquire().await.unwrap();
     let (app, _) = setup().await;
     let root = login(&app, "internal", "", "server-old").await;
     let id = create(&app, &root, "manager", "worker").await;
@@ -243,6 +247,7 @@ async fn server_checks_roles_on_every_request_and_only_internal_changes_server_p
 
 #[tokio::test]
 async fn internal_password_change_survives_restart_and_revokes_old_root_credentials_only() {
+    let _guard = TEST_LOCK.acquire().await.unwrap();
     let (app, db) = setup().await;
     assert_eq!(
         call(&app, "GET", "/ready", None, Value::Null).await,
@@ -372,6 +377,7 @@ async fn internal_password_change_survives_restart_and_revokes_old_root_credenti
 
 #[tokio::test]
 async fn logout_expiry_and_input_validation_preserve_access_boundaries() {
+    let _guard = TEST_LOCK.acquire().await.unwrap();
     let (app, db) = setup().await;
     let root = login(&app, "internal", "", "server-old").await;
     for (login, role) in [
@@ -455,5 +461,145 @@ async fn logout_expiry_and_input_validation_preserve_access_boundaries() {
     assert_eq!(
         call(&app, "GET", "/auth/users", None, Value::Null).await.0,
         StatusCode::UNAUTHORIZED
+    );
+}
+
+#[tokio::test]
+async fn profile_changes_require_current_password_preserve_current_session_and_revoke_others() {
+    let _guard = TEST_LOCK.acquire().await.unwrap();
+    let (app, _) = setup().await;
+    let root = login(&app, "internal", "", "server-old").await;
+    create(&app, &root, "employee", "worker").await;
+    let one = login(&app, "user", "employee", "пароль: с пробелами 🔑").await;
+    let two = login(&app, "user", "employee", "пароль: с пробелами 🔑").await;
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            "/auth/me",
+            Some(&one),
+            json!({"login":"renamed","current_password":"wrong"})
+        )
+        .await
+        .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            "/auth/me",
+            Some(&one),
+            json!({"login":"renamed","current_password":"пароль: с пробелами 🔑","role":"admin"})
+        )
+        .await
+        .0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    let (status,user)=call(&app,"PUT","/auth/me",Some(&one),json!({"login":"Renamed","current_password":"пароль: с пробелами 🔑","new_password":"new password"})).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(user["login"], "renamed");
+    assert_eq!(user["role"], "worker");
+    assert_eq!(
+        call(&app, "GET", "/auth/me", Some(&one), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "GET", "/auth/me", Some(&two), Value::Null)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let _ = login(&app, "user", "renamed", "new password").await;
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            "/auth/me",
+            Some(&root),
+            json!({"login":"root","current_password":"server-old"})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+}
+
+#[tokio::test]
+async fn admins_can_edit_login_password_and_role_without_changing_server_password() {
+    let _guard = TEST_LOCK.acquire().await.unwrap();
+    let (app, _) = setup().await;
+    let root = login(&app, "internal", "", "server-old").await;
+    let id = create(&app, &root, "before", "worker").await;
+    let old = login(&app, "user", "before", "пароль: с пробелами 🔑").await;
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &format!("/auth/users/{id}"),
+            Some(&old),
+            json!({"login":"after","password":"reset","role":"admin"})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &format!("/auth/users/{id}"),
+            Some(&root),
+            json!({"login":"after","password":"reset","role":"admin"})
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "GET", "/auth/me", Some(&old), Value::Null)
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
+    let updated = login(&app, "user", "after", "reset").await;
+    assert_eq!(
+        call(&app, "GET", "/auth/users", Some(&updated), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            "/auth/server-password",
+            Some(&updated),
+            json!({"current_password":"server-old","new_password":"reset"})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+    create(&app, &root, "occupied", "worker").await;
+    assert_eq!(
+        call(
+            &app,
+            "PUT",
+            &format!("/auth/users/{id}"),
+            Some(&root),
+            json!({"login":"occupied","password":"must not commit"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        call(&app, "GET", "/auth/me", Some(&updated), Value::Null)
+            .await
+            .0,
+        StatusCode::OK
     );
 }

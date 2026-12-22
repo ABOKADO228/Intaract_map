@@ -12,7 +12,7 @@ import { mapDraftKey, pointDraftNeedsConfirmation } from '../form_drafts';
 import { useFormDraft } from '../useFormDraft';
 import './offline.css';
 
-export default function MapView({ authenticatedSettings, onReconnect }) {
+export default function MapView({ authenticatedSettings, onReconnect, onMenu, requestedPanel, onPanelClose }) {
     const mapElRef = useRef(null), mapRef = useRef(null), pointLayer = useRef(null);
     const settings = authenticatedSettings;
     const [mapDraft, updateMapDraft, draftError] = useFormDraft(mapDraftKey(settings.serverUrl), {
@@ -29,7 +29,8 @@ export default function MapView({ authenticatedSettings, onReconnect }) {
     }
     const editPointFromMap = useEffectEvent((point, base) => openPoint(point, base));
     const [offlineOpen, setOfflineOpen] = useState(false);
-    const [menuOpen, setMenuOpen] = useState(false), [assistantOpen, setAssistantOpen] = useState(false);
+    const [assistantOpen, setAssistantOpen] = useState(false);
+    const [pointQuery, setPointQuery] = useState('');
     const [assistantBusy, setAssistantBusy] = useState(false), [downloading, setDownloading] = useState(false);
     const [areas, setAreas] = useState([]);
     const [saving, setSaving] = useState(false);
@@ -39,6 +40,7 @@ export default function MapView({ authenticatedSettings, onReconnect }) {
     const store = useMemo(() => new OfflinePoints(localStorage, settings.serverUrl), [settings.serverUrl]);
     const remote = useMemo(() => settings.serverToken.trim() ? createApi(normalizeServerUrl(settings.serverUrl), settings.serverToken) : null, [settings.serverUrl, settings.serverToken]);
     const points = store.points();
+    const matchingPoints = points.filter(point => pointQuery.toLowerCase().replaceAll('ё', 'е').split(/\s+/).filter(Boolean).every(term => ['name','id','lat','lng','deep','filters','debit','comments'].map(key => point[key] ?? '').join(' ').toLowerCase().replaceAll('ё','е').includes(term)));
     useEffect(() => {
         if (!message) return;
         const timer = setTimeout(() => setMessage(''), 6000);
@@ -158,7 +160,7 @@ export default function MapView({ authenticatedSettings, onReconnect }) {
         <div ref={mapElRef} style={{ height: '100%' }} />
         {!assistantOpen && <>
             <div className="map-brand"><span className="map-brand-symbol" aria-hidden="true">⌖</span><div><strong>Intaract Map</strong><small>{store.online ? 'На связи' : 'Офлайн'} · Точек: {points.length}</small></div></div>
-            <button className="map-menu-button" aria-label="Открыть меню" aria-haspopup="dialog" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>{store.conflicts().length > 0 && <span className="menu-dot" />}</button>
+            <button className="map-menu-button" aria-label="Открыть меню" aria-haspopup="dialog" onClick={onMenu}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>{store.conflicts().length > 0 && <span className="menu-dot" />}</button>
             <div className="map-bottom-actions"><button disabled={!store.loaded} aria-label={mapDraft.point ? 'Продолжить черновик точки' : 'Добавить точку'} onClick={() => {
                 if (mapDraft.point) updateMapDraft({ editorOpen: true });
                 else { const c = mapRef.current.getCenter(); openPoint({ lat: c.lat, lng: c.lng, name: '', deep: '', comments: '' }); }
@@ -168,17 +170,16 @@ export default function MapView({ authenticatedSettings, onReconnect }) {
             setMessage(`На устройстве сохранено точек: ${added.length}. Изменения отправятся при подключении.`);
             if (added.length) mapRef.current.fitBounds(L.latLngBounds(added.map(p => [p.lat, p.lng])), { maxZoom: 14 });
         }} onRequestMapSettings={() => { if (!assistantBusy) onReconnect(); }} onBusyChange={setAssistantBusy} onOpenChange={setAssistantOpen} />
-        {menuOpen && <div className="map-settings-backdrop" onClick={event => { if (event.target === event.currentTarget) setMenuOpen(false); }}>
-            <section className="map-settings-panel map-menu" role="dialog" aria-modal="true" aria-label="Меню карты">
-                <header><h2>Меню</h2><button aria-label="Закрыть меню" onClick={() => setMenuOpen(false)}>×</button></header>
-                <p className="menu-status">{status}</p>
-                <button disabled={assistantBusy} onClick={() => { setMenuOpen(false); onReconnect(); }}><span>Подключение</span><span aria-hidden="true">›</span></button>
-                <button onClick={() => { setMenuOpen(false); setOfflineOpen(true); }}><span>Карты и синхронизация{store.conflicts().length ? ` · Конфликты: ${store.conflicts().length}` : ''}</span><span aria-hidden="true">›</span></button>
-                {mapDraft.point && <button disabled={!store.loaded} onClick={() => {
-                    const c = mapRef.current.getCenter(); openPoint({ lat: c.lat, lng: c.lng, name: '', deep: '', comments: '' }); setMenuOpen(false);
-                }}><span>Новая точка</span><span aria-hidden="true">＋</span></button>}
-            </section>
-        </div>}
+        {requestedPanel === 'points' && <div className="map-settings-backdrop"><section className="map-settings-panel point-search" role="dialog" aria-modal="true" aria-label="Точки на карте">
+            <header><h2>Точки на карте</h2><button onClick={onPanelClose} aria-label="Закрыть список точек">×</button></header>
+            <label>Поиск по названию, координатам, глубине…<input value={pointQuery} onChange={e => setPointQuery(e.target.value)} /></label>
+            <p>Найдено: {matchingPoints.length} из {points.length}</p>{!matchingPoints.length && <p>Ничего не найдено. Измените запрос или синхронизируйте карту.</p>}
+            {matchingPoints.map(point => <article className="account-row" key={point.id}>
+                <div className="account-row-info"><strong>{point.name || 'Без названия'}</strong><small>{point.lat}, {point.lng} · {point.deep || '—'} м</small></div>
+                <button onClick={() => { onPanelClose(); mapRef.current.setView([point.lat,point.lng],16); }}>На карте</button>
+                <button onClick={() => { onPanelClose(); openPoint(point, point); }}>Изменить</button>
+            </article>)}
+        </section></div>}
         {editing && <div className="map-settings-backdrop"><section className="map-settings-panel" role="dialog" aria-modal="true" aria-label="Точка на карте">
             <header><h2>{editing.id ? 'Изменить точку' : 'Новая точка'}</h2><button disabled={saving} aria-label="Закрыть точку" onClick={() => updateMapDraft({ editorOpen: false })}>×</button></header>
             <form onSubmit={async event => { event.preventDefault(); setSaving(true); try { await store.save(editing, editing.id ? mapDraft.base : null); setEditing(null); setMessage('Точка сохранена на устройстве.'); syncNow(); } catch (e) { setMessage(e.message); } finally { setSaving(false); } }}><fieldset disabled={saving}>
@@ -197,8 +198,8 @@ export default function MapView({ authenticatedSettings, onReconnect }) {
                 <footer><button disabled={saving} type="button" onClick={() => updateMapDraft({ editorOpen: false })}>Свернуть</button><button disabled={saving} type="submit" className="map-settings-save">{saving ? 'Сохраняем…' : 'Сохранить'}</button></footer>
             </form>
         </section></div>}
-        {offlineOpen && <div className="map-settings-backdrop"><section className="map-settings-panel offline-panel" role="dialog" aria-modal="true" aria-label="Офлайн и синхронизация">
-            <header><h2>Карты и синхронизация</h2><button disabled={downloading} aria-label="Закрыть офлайн" onClick={() => setOfflineOpen(false)}>×</button></header>
+        {(offlineOpen || requestedPanel === 'maps') && <div className="map-settings-backdrop"><section className="map-settings-panel offline-panel" role="dialog" aria-modal="true" aria-label="Офлайн и синхронизация">
+            <header><h2>Карты и синхронизация</h2><button disabled={downloading} aria-label="Закрыть офлайн" onClick={() => { setOfflineOpen(false); onPanelClose(); }}>×</button></header>
             <details className="map-section" open={store.conflicts().length > 0 || undefined}><summary>Синхронизация{store.pending().length ? ` · ${store.pending().length}` : ''}</summary>
             <p>{status}</p>
             {store.error && <p role="status">{store.error}</p>}<button disabled={Boolean(store.running)} onClick={() => { if (!remote) { setOfflineOpen(false); onReconnect(); } else syncNow(); }}>{store.running ? 'Синхронизация…' : 'Синхронизировать сейчас'}</button>
@@ -207,7 +208,7 @@ export default function MapView({ authenticatedSettings, onReconnect }) {
             <details className="map-section" open><summary>Карты без интернета</summary><p>Скачайте нужный участок перед поездкой без связи. При интернете карта подгружается сама.</p>
             <label>Название области<input value={areaName} onChange={e => setAreaName(e.target.value)} maxLength={100} /></label><button disabled={downloading} onClick={download}>{downloading ? 'Скачиваем область…' : 'Скачать видимую область'}</button>
             {!areas.length && <p>Пока нет скачанных карт.</p>}
-            {areas.map(a => <article className="offline-card" key={a.id}><strong>{a.name}</strong><p>{(a.bytes / 1048576).toFixed(1)} МБ · {new Date(a.savedAt).toLocaleDateString('ru-RU')}</p><button onClick={() => { mapRef.current.fitBounds([[a.bounds[0], a.bounds[1]], [a.bounds[2], a.bounds[3]]]); setOfflineOpen(false); }}>Показать</button><button disabled={downloading} onClick={async () => { if (window.confirm(`Удалить карту «${a.name}» с устройства?`)) { try { await deleteArea(a.id); setAreas(await readAreas(settings.serverUrl)); } catch (e) { setMessage(e.message); } } }}>Удалить</button></article>)}
+            {areas.map(a => <article className="offline-card" key={a.id}><strong>{a.name}</strong><p>{(a.bytes / 1048576).toFixed(1)} МБ · {new Date(a.savedAt).toLocaleDateString('ru-RU')}</p><button onClick={() => { mapRef.current.fitBounds([[a.bounds[0], a.bounds[1]], [a.bounds[2], a.bounds[3]]]); setOfflineOpen(false); onPanelClose(); }}>Показать</button><button disabled={downloading} onClick={async () => { if (window.confirm(`Удалить карту «${a.name}» с устройства?`)) { try { await deleteArea(a.id); setAreas(await readAreas(settings.serverUrl)); } catch (e) { setMessage(e.message); } } }}>Удалить</button></article>)}
             </details>
             <details className="map-section"><summary>Временный кэш</summary><p>{cacheInfo}</p><p>До 200 МБ. Старые фрагменты удаляются автоматически, скачанные участки хранятся отдельно.</p>
                 <button onClick={async () => { try { await browsingTileCache.clear(); setCacheInfo('0 МБ из 200 МБ'); setMessage('Временный кэш очищен. Скачанные области и точки сохранены.'); } catch { setMessage('Не удалось очистить временный кэш.'); } }}>Очистить временный кэш</button>

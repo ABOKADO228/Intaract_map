@@ -223,8 +223,33 @@ class LoginDialog(QDialog):
             super().reject()
 
 
-class UsersTab(QWidget):
+class AccountPanel(QWidget):
     session_ended = pyqtSignal()
+
+    def run(self, action, after=None, on_error=None):
+        if self.worker is not None:
+            return
+        self.setEnabled(False)
+        self.worker = AccountTask(action, self)
+        def result(value, error):
+            self.status.setText(error or "Готово")
+            if error and on_error:
+                on_error(error)
+            if not error and after:
+                after(value)
+        self.worker.result.connect(result)
+        self.worker.finished.connect(self.task_finished)
+        self.worker.start()
+
+    def task_finished(self):
+        self.worker.deleteLater()
+        self.worker = None
+        self.setEnabled(True)
+        if self.api.auth_failed:
+            self.session_ended.emit()
+
+
+class UsersTab(AccountPanel):
 
     def __init__(self, api, parent=None):
         super().__init__(parent)
@@ -256,38 +281,6 @@ class UsersTab(QWidget):
         self.rows_layout.setAlignment(Qt.AlignTop)
         scroll.setWidget(self.rows)
         layout.addWidget(scroll, 1)
-        if api.identity.get("internal"):
-            layout.addWidget(QLabel("Пароль сервера"))
-            self.current = password_field()
-            self.new = password_field()
-            self.current.setPlaceholderText("Текущий пароль сервера")
-            self.new.setPlaceholderText("Новый пароль сервера")
-            layout.addWidget(self.current)
-            layout.addWidget(self.new)
-            change = QPushButton("Изменить пароль сервера")
-            change.clicked.connect(self.change_password)
-            layout.addWidget(change)
-
-    def run(self, action, after=None):
-        if self.worker is not None:
-            return
-        self.setEnabled(False)
-        self.worker = AccountTask(action, self)
-        def result(value, error):
-            self.status.setText(error or "Готово")
-            if not error and after:
-                after(value)
-        self.worker.result.connect(result)
-        self.worker.finished.connect(self.task_finished)
-        self.worker.start()
-
-    def task_finished(self):
-        self.worker.deleteLater()
-        self.worker = None
-        self.setEnabled(True)
-        if self.api.auth_failed:
-            self.session_ended.emit()
-
     def load_users(self):
         self.run(lambda: self.api.request("GET", "/auth/users"), self.show_users)
 
@@ -304,6 +297,9 @@ class UsersTab(QWidget):
             role.setCurrentIndex(1 if user["role"] == "admin" else 0)
             line.addWidget(role)
             role.activated.connect(lambda _, u=user, r=role: self.set_role(u["id"], r.currentData()))
+            edit = QPushButton("Изменить")
+            edit.clicked.connect(lambda _, u=user: self.edit_user(u))
+            line.addWidget(edit)
             delete = QPushButton("Удалить")
             delete.clicked.connect(lambda _, u=user: self.delete_user(u))
             line.addWidget(delete)
@@ -331,10 +327,83 @@ class UsersTab(QWidget):
             return self.api.request("GET", "/auth/users")
         self.run(action, self.show_users)
 
+    def edit_user(self, user):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Изменить пользователя")
+        dialog.resize(440, 290)
+        layout = QVBoxLayout(dialog)
+        form = QFormLayout()
+        login = QLineEdit(user["login"])
+        password = password_field()
+        password.setPlaceholderText("Оставьте пустым, чтобы сохранить пароль")
+        role = QComboBox()
+        role.addItem("Работник", "worker"); role.addItem("Администратор", "admin")
+        role.setCurrentIndex(1 if user["role"] == "admin" else 0)
+        form.addRow("Логин", login); form.addRow("Новый пароль", password); form.addRow("Роль", role)
+        layout.addLayout(form)
+        note = QLabel("Смена пароля завершит все сессии пользователя."); note.setWordWrap(True); layout.addWidget(note)
+        status = QLabel(""); status.setWordWrap(True); layout.addWidget(status)
+        save = QPushButton("Сохранить")
+        def submit():
+            payload = {"login": login.text(), "role": role.currentData()}
+            if password.text(): payload["password"] = password.text()
+            def action():
+                self.api.request("PUT", "/auth/users/" + user["id"], payload=payload)
+                self.api.identity = self.api.request("GET", "/auth/me")
+                return self.api.request("GET", "/auth/users") if self.api.identity["role"] == "admin" else []
+            def after(users):
+                password.clear(); self.show_users(users); dialog.accept()
+            self.run(action, after, status.setText)
+        save.clicked.connect(submit); layout.addWidget(save)
+        dialog.exec_()
+
+
+class ServerSettingsTab(AccountPanel):
+    def __init__(self, api, parent=None):
+        # Reuse the account task lifecycle without the user-management form.
+        QWidget.__init__(self, parent)
+        self.api, self.worker = api, None
+        layout = QVBoxLayout(self)
+        title = QLabel("Настройки сервера"); title.setStyleSheet("font-size:24px; font-weight:600;"); layout.addWidget(title)
+        layout.addWidget(QLabel(api.base_url))
+        self.status = QLabel(""); self.status.setWordWrap(True); layout.addWidget(self.status)
+        if api.identity.get("internal"):
+            note = QLabel("Все входы по паролю сервера будут завершены. Личные учётные записи продолжат работать."); note.setWordWrap(True); layout.addWidget(note)
+            self.current = password_field(); self.new = password_field()
+            form = QFormLayout(); form.addRow("Текущий пароль сервера", self.current); form.addRow("Новый пароль сервера", self.new); layout.addLayout(form)
+            change = QPushButton("Изменить пароль сервера"); change.clicked.connect(self.change_password); layout.addWidget(change)
+        else:
+            layout.addWidget(QLabel("Сменить пароль сервера может администратор, вошедший по паролю сервера."))
+        layout.addStretch()
+
     def change_password(self):
         payload = {"current_password": self.current.text(), "new_password": self.new.text()}
         def after(_):
-            self.current.clear()
-            self.new.clear()
-            self.api.auth_failed = True
+            self.current.clear(); self.new.clear(); self.api.auth_failed = True
         self.run(lambda: self.api.request("PUT", "/auth/server-password", payload=payload), after)
+
+
+class ProfileTab(AccountPanel):
+    def __init__(self, api, parent=None):
+        QWidget.__init__(self, parent)
+        self.api, self.worker = api, None
+        layout = QVBoxLayout(self)
+        title = QLabel("Профиль"); title.setStyleSheet("font-size:24px; font-weight:600;"); layout.addWidget(title)
+        layout.addWidget(QLabel(api.base_url))
+        self.status = QLabel(""); self.status.setWordWrap(True); layout.addWidget(self.status)
+        if api.identity.get("internal"):
+            layout.addWidget(QLabel("Администратор сервера"))
+            note = QLabel("Пароль находится в «Админ-меню → Настройки сервера»."); layout.addWidget(note)
+        else:
+            self.login = QLineEdit(api.identity["login"]); self.current = password_field(); self.new = password_field()
+            form = QFormLayout(); form.addRow("Логин", self.login); form.addRow("Текущий пароль", self.current); form.addRow("Новый пароль (необязательно)", self.new); layout.addLayout(form)
+            note = QLabel("При смене пароля другие сессии завершатся. Текущий вход сохранится."); layout.addWidget(note)
+            save = QPushButton("Сохранить профиль"); save.clicked.connect(self.save_profile); layout.addWidget(save)
+        layout.addStretch()
+
+    def save_profile(self):
+        payload = {"login": self.login.text(), "current_password": self.current.text()}
+        if self.new.text(): payload["new_password"] = self.new.text()
+        def after(user):
+            self.api.identity = user; self.current.clear(); self.new.clear()
+        self.run(lambda: self.api.request("PUT", "/auth/me", payload=payload), after)
