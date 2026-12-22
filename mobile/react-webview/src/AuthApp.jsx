@@ -62,24 +62,29 @@ export default function AuthApp() {
         clearSession(previous.serverUrl);
         try { await createApi(previous.serverUrl, previous.serverToken)('/auth/logout', {}); } catch { /* Local logout is immediate; server sessions also expire. */ }
     }
-    if (!session) return <main className="auth-screen"><section className="map-settings-panel">
-        <p className="settings-eyebrow">INTARACT MAP</p><h2>Вход в приложение</h2>
+    if (!session) return <main className="auth-screen"><section className="map-settings-panel auth-card" aria-labelledby="login-title">
+        <p className="settings-eyebrow">INTARACT MAP</p><h2 id="login-title">Вход в приложение</h2>
+        <p className="auth-subtitle">Подключитесь к своей рабочей карте</p>
         <form onSubmit={signIn}><fieldset disabled={busy}>
+            <fieldset className="auth-roles"><legend>Войти как</legend>
+                {[['user', 'Сотрудник'], ['internal', 'Администратор']].map(([value, title]) => <label key={value}>
+                    <input type="radio" name="login-role" value={value} checked={mode === value} onChange={() => { setMode(value); setPassword(''); setError(''); }} /><span>{title}</span>
+                </label>)}
+            </fieldset>
+            <p className="auth-role-hint">{mode === 'internal' ? 'Для входа нужен только адрес и пароль сервера.' : 'Используйте логин и пароль, выданные администратором.'}</p>
             <label>Адрес сервера<input required type="url" value={server} onChange={e => setServer(e.target.value)} placeholder="https://map.example.ru" /></label>
-            <label>Войти как<select value={mode} onChange={e => { setMode(e.target.value); setPassword(''); }}><option value="user">Сотрудник</option><option value="internal">Встроенный администратор (internal)</option></select></label>
-            {mode === 'user' && <label>Логин<input required autoComplete="username" value={login} onChange={e => setLogin(e.target.value)} /></label>}
-            <label>{mode === 'internal' ? 'Пароль сервера' : 'Пароль пользователя'}<input required type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} /></label>
+            {mode === 'user' && <label>Логин<input required autoComplete="username" placeholder="Ваш логин" value={login} onChange={e => setLogin(e.target.value)} /></label>}
+            <label>{mode === 'internal' ? 'Пароль сервера' : 'Пароль пользователя'}<input required type="password" autoComplete="current-password" placeholder="Введите пароль" value={password} onChange={e => setPassword(e.target.value)} /></label>
             <label className="map-settings-checkbox"><input type="checkbox" checked={remember} onChange={e => setRemember(e.target.checked)} />Запомнить сессию на этом устройстве</label>
-            <p className="map-settings-help">Права назначает администратор сервера.</p>
             {error && <p role="alert" className="map-settings-notice">{error}</p>}
-            <button className="map-settings-save" type="submit">{busy ? 'Входим…' : 'Войти'}</button>
-            {saved.serverToken?.startsWith('session.') && <button type="button" onClick={e => signIn(e, true)}>Продолжить сохранённую сессию</button>}
+            <button className="map-settings-save auth-submit" type="submit">{busy ? 'Входим…' : 'Войти'}</button>
+            {saved.serverToken?.startsWith('session.') && <button className="auth-resume" type="button" onClick={e => signIn(e, true)}>Продолжить сохранённую сессию</button>}
         </fieldset></form>
     </section></main>;
     return <div className="account-app">
         <nav className="account-nav" aria-label="Вкладки приложения"><button aria-current={tab === 'map' ? 'page' : undefined} onClick={() => { setTab('map'); window.dispatchEvent(new Event('resize')); }}>Карта</button>
             {session.user.role === 'admin' && <button aria-current={tab === 'users' ? 'page' : undefined} onClick={() => setTab('users')}>Пользователи</button>}
-            <span>{session.user.login}</span><button onClick={logout}>Выйти</button>
+            <span>{session.user.internal ? 'Администратор' : session.user.login}</span><button onClick={logout}>Выйти</button>
         </nav>
         <div className="account-content" style={{ display: tab === 'map' ? 'block' : 'none' }}><MapView authenticatedSettings={session} onReconnect={logout} /></div>
         {tab === 'users' && session.user.role === 'admin' && <Users session={session} onPasswordChanged={logout} />}
@@ -120,8 +125,8 @@ function Users({ session, onPasswordChanged }) {
             e.preventDefault(); if (busy) return; setBusy(true); setMessage('');
             try { await api('/auth/server-password', { current_password: current, new_password: next }, 'PUT'); setCurrent(''); setNext(''); await onPasswordChanged(); }
             catch (e) { setMessage(e.message); } finally { setBusy(false); }
-        }}><fieldset disabled={busy}><h3>Пароль сервера · только internal</h3>
-            <p>После смены все сессии internal завершатся. Потребуется войти с новым паролем.</p>
+        }}><fieldset disabled={busy}><h3>Пароль сервера</h3>
+            <p>Все входы по паролю сервера будут завершены. Потребуется войти с новым паролем.</p>
             <label>Текущий пароль<input required type="password" value={current} onChange={e => setCurrent(e.target.value)} autoComplete="current-password" /></label>
             <label>Новый пароль<input required type="password" value={next} onChange={e => setNext(e.target.value)} autoComplete="new-password" /></label>
             <button type="submit">Изменить пароль сервера</button>

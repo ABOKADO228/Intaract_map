@@ -6,6 +6,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -61,16 +62,21 @@ internal fun NativeApp(vm: NativeViewModel) {
         close()
     }
     if (!state.authenticated) {
-        MaterialTheme {
-            Surface(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Spacer(Modifier.height(32.dp))
-                    Text("Intaract Map", style = MaterialTheme.typography.headlineMedium)
-                    Text("Вход в приложение", style = MaterialTheme.typography.titleLarge)
-                    if (!state.ready) Text("Подготавливаем локальные данные…")
-                    ConnectionFields(state, vm) { screen = "map" }
-                    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (state.message.isNotBlank()) Text(state.message, color = MaterialTheme.colorScheme.error)
+        MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF247663), onPrimary = Color.White, surface = Color.White, onSurface = Color(0xFF243D35), outline = Color(0xFFB7CBBE))) {
+            Surface(Modifier.fillMaxSize(), color = Color(0xFFF0F5F2)) {
+                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.Center) {
+                    Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
+                        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("INTARACT MAP", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                            Text("Вход в приложение", style = MaterialTheme.typography.headlineSmall)
+                            Text("Подключитесь к своей рабочей карте", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF73867C))
+                            Spacer(Modifier.height(4.dp))
+                            if (!state.ready) Text("Подготавливаем локальные данные…")
+                            ConnectionFields(state, vm) { screen = "map" }
+                            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            if (state.message.isNotBlank()) Text(state.message, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
         }
@@ -114,7 +120,7 @@ internal fun NativeApp(vm: NativeViewModel) {
                 when (screen) {
                     "menu" -> {
                         Text("${state.document.getJSONObject("pending").length()} изменений ждут синхронизации", style = MaterialTheme.typography.bodySmall)
-                        Text("${state.user.optString("login")} · ${if (state.user.optString("role") == "admin") "Администратор" else "Работник"}")
+                        Text(if (state.user.optBoolean("internal")) "Администратор" else "${state.user.optString("login")} · ${if (state.user.optString("role") == "admin") "Администратор" else "Работник"}")
                         if (state.user.optString("role") == "admin") MenuRow("Пользователи", !state.busy) { screen = "users"; vm.loadUsers() }
                         MenuRow("Выйти / сменить сервер", !state.busy) { vm.logout() }
                         MenuRow("Точки на карте") { screen = "points" }
@@ -279,16 +285,17 @@ internal fun JSONObject.textValue(key: String) = if (isNull(key)) "" else opt(ke
 @Composable
 private fun ConnectionFields(state: NativeState, vm: NativeViewModel, onDone: () -> Unit) {
     val mode = state.connection.optString("mode", "user")
-    Field("Адрес сервера", state.connection.optString("serverUrl"), enabled = !state.busy) { vm.updateConnection("serverUrl", it) }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(selected = mode == "user", enabled = !state.busy, onClick = { vm.updateConnection("mode", "user"); vm.updateConnection("password", "") }, label = { Text("Сотрудник") })
-        FilterChip(selected = mode == "internal", enabled = !state.busy, onClick = { vm.updateConnection("mode", "internal"); vm.updateConnection("password", "") }, label = { Text("Администратор internal") })
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val colors = FilterChipDefaults.filterChipColors(selectedContainerColor = MaterialTheme.colorScheme.primary, selectedLabelColor = Color.White)
+        FilterChip(selected = mode == "user", enabled = !state.busy, colors = colors, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f), onClick = { vm.updateConnection("mode", "user"); vm.updateConnection("password", "") }, label = { Text("Сотрудник") })
+        FilterChip(selected = mode == "internal", enabled = !state.busy, colors = colors, shape = RoundedCornerShape(12.dp), modifier = Modifier.weight(1f), onClick = { vm.updateConnection("mode", "internal"); vm.updateConnection("password", "") }, label = { Text("Администратор") })
     }
+    Text(if (mode == "internal") "Для входа нужен только адрес и пароль сервера." else "Используйте логин и пароль, выданные администратором.", style = MaterialTheme.typography.bodySmall, color = Color(0xFF73867C))
+    Field("Адрес сервера", state.connection.optString("serverUrl"), enabled = !state.busy) { vm.updateConnection("serverUrl", it) }
     if (mode == "user") Field("Логин", state.connection.optString("login"), enabled = !state.busy) { vm.updateConnection("login", it) }
     Field(if (mode == "internal") "Пароль сервера" else "Пароль пользователя", state.connection.optString("password"), secret = true, enabled = !state.busy) { vm.updateConnection("password", it) }
     Toggle("Запомнить сессию на этом устройстве", state.connection.optBoolean("rememberKeys")) { vm.updateConnection("rememberKeys", it) }
-    Button(onClick = { vm.applyConnection(onDone) }, enabled = state.ready && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Войти") }
-    Text("Администратор назначает роли пользователям. Пароль сервера нужен только для входа internal.", style = MaterialTheme.typography.bodySmall)
+    Button(onClick = { vm.applyConnection(onDone) }, enabled = state.ready && !state.busy, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Войти") }
 }
 
 @Composable
@@ -317,8 +324,8 @@ private fun UsersScreen(state: NativeState, vm: NativeViewModel, confirm: (Strin
         var current by remember { mutableStateOf("") }
         var next by remember { mutableStateOf("") }
         HorizontalDivider()
-        Text("Пароль сервера · только internal", style = MaterialTheme.typography.titleMedium)
-        Text("Смена завершит все сессии internal. Потребуется войти с новым паролем.", style = MaterialTheme.typography.bodySmall)
+        Text("Пароль сервера", style = MaterialTheme.typography.titleMedium)
+        Text("Все входы по паролю сервера будут завершены. Потребуется войти с новым паролем.", style = MaterialTheme.typography.bodySmall)
         Field("Текущий пароль сервера", current, secret = true, enabled = !state.busy) { current = it }
         Field("Новый пароль сервера", next, secret = true, enabled = !state.busy) { next = it }
         Button(onClick = { vm.changeServerPassword(current, next) }, enabled = !state.busy && current.isNotBlank() && next.isNotBlank()) { Text("Изменить пароль сервера") }

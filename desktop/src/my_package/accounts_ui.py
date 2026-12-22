@@ -1,11 +1,12 @@
 """Login and server-owned account management. Password work runs outside the UI thread."""
+from pathlib import Path
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
-from PyQt5.QtWidgets import (QCheckBox, QComboBox, QDialog, QFormLayout, QHBoxLayout,
+from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
                             QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
-                            QVBoxLayout, QWidget)
+                            QRadioButton, QVBoxLayout, QWidget)
 from api_client import ApiClient, ApiUnavailable
 from client_settings import normalize_server_url, save_settings
-from config import SETTINGS_PATH
+from config import SETTINGS_PATH, RESOURCES_DIR
 
 
 class AccountTask(QThread):
@@ -35,41 +36,118 @@ class LoginDialog(QDialog):
         self.api = None
         self.worker = None
         self.setWindowTitle("Intaract Map Desktop — Вход")
-        self.resize(500, 370)
-        self.setStyleSheet("QDialog {background:white; color:#365445; font:13px 'Segoe UI';} QLineEdit, QComboBox {padding:8px; border:1px solid #dce7dc; border-radius:6px;} QPushButton {padding:10px; background:#247663; color:white; border:0; border-radius:7px;}")
+        self.resize(520, 700)
+        self.setMinimumWidth(440)
+        self.setStyleSheet("""
+            QDialog {background:#f0f5f2;}
+            QWidget {font:13px 'Segoe UI'; color:#243d35;}
+            QFrame#loginCard {background:white; border:1px solid #dfe9e3; border-radius:20px;}
+            QLabel {background:transparent; border:0;}
+            QLabel#brand {color:#247663; font-size:12px; font-weight:700; letter-spacing:2px;}
+            QLabel#title {font-size:26px; font-weight:600; color:#1e3c30;}
+            QLabel#subtitle, QLabel#roleHint {color:#73867c;}
+            QLabel#status {color:#b24c40;}
+            QFrame#roleSelector {background:#edf3ef; border:0; border-radius:12px;}
+            QRadioButton {padding:10px 6px; border-radius:8px; color:#688074; font-weight:600; background:transparent;}
+            QRadioButton::indicator {width:0; height:0;}
+            QRadioButton:checked {background:#247663; color:white;}
+            QRadioButton:focus {border:1px solid #83b9a2;}
+            QLineEdit {background:#fbfdfb; padding:11px 12px; border:1px solid #d9e5dd; border-radius:9px; selection-background-color:#247663;}
+            QLineEdit:focus {border:1px solid #247663; background:white;}
+            QLineEdit:disabled {color:#8a9b91; background:#f4f7f4;}
+            QCheckBox {spacing:8px; color:#637a6b; background:transparent;}
+            QCheckBox::indicator {width:16px; height:16px; border:1px solid #c5d6ca; border-radius:4px; background:white;}
+            QCheckBox::indicator:checked {background:#247663; border-color:#247663;}
+            QPushButton {padding:12px; border:0; border-radius:10px; background:#247663; color:white; font-weight:600;}
+            QPushButton:hover {background:#1b6453;}
+            QPushButton:disabled {background:#9cbbb0;}
+            QPushButton#resume {background:#edf5ef; color:#247663;}
+        """ + 'QCheckBox::indicator:checked {image:url("' + (Path(RESOURCES_DIR) / "assets/checkmark.svg").as_posix() + '");}')
         layout = QVBoxLayout(self)
-        title = QLabel("Вход в Intaract Map")
-        title.setStyleSheet("font-size:22px; font-weight:600; padding:12px")
-        layout.addWidget(title)
-        form = QFormLayout()
+        layout.setContentsMargins(24, 24, 24, 24)
+        layout.addStretch()
+        card = QFrame()
+        card.setObjectName("loginCard")
+        content = QVBoxLayout(card)
+        content.setContentsMargins(28, 28, 28, 28)
+        content.setSpacing(12)
+        for text, name in [("INTARACT MAP", "brand"), ("Вход в приложение", "title"), ("Подключитесь к своей рабочей карте", "subtitle")]:
+            label = QLabel(text)
+            label.setObjectName(name)
+            label.setWordWrap(True)
+            content.addWidget(label)
+        self.role_selector = QFrame()
+        self.role_selector.setObjectName("roleSelector")
+        roles = QHBoxLayout(self.role_selector)
+        roles.setContentsMargins(4, 4, 4, 4)
+        roles.setSpacing(4)
+        self.mode = QButtonGroup(self)
+        self.staff_mode = QRadioButton("Сотрудник")
+        self.admin_mode = QRadioButton("Администратор")
+        for index, button in enumerate((self.staff_mode, self.admin_mode)):
+            self.mode.addButton(button, index)
+            button.setCursor(Qt.PointingHandCursor)
+            roles.addWidget(button, 1)
+        self.staff_mode.setChecked(True)
+        content.addWidget(self.role_selector)
+        self.role_hint = QLabel("Используйте логин и пароль, выданные администратором.")
+        self.role_hint.setObjectName("roleHint")
+        self.role_hint.setWordWrap(True)
+        content.addWidget(self.role_hint)
+        self.fields = QWidget()
+        form = QVBoxLayout(self.fields)
+        form.setContentsMargins(0, 0, 0, 0)
+        form.setSpacing(14)
         self.url = QLineEdit(settings["server_url"])
-        self.mode = QComboBox()
-        self.mode.addItem("Сотрудник", "user")
-        self.mode.addItem("Встроенный администратор (internal)", "internal")
+        self.url.setPlaceholderText("https://map.example.ru")
         self.login = QLineEdit()
+        self.login.setPlaceholderText("Ваш логин")
         self.login_label = QLabel("Логин")
         self.password = password_field()
+        self.password.setPlaceholderText("Введите пароль")
         self.password_label = QLabel("Пароль пользователя")
-        form.addRow("Адрес сервера", self.url)
-        form.addRow("Войти как", self.mode)
-        form.addRow(self.login_label, self.login)
-        form.addRow(self.password_label, self.password)
-        layout.addLayout(form)
-        self.mode.currentIndexChanged.connect(self.change_mode)
+        for label, field in [(QLabel("Адрес сервера"), self.url), (self.login_label, self.login), (self.password_label, self.password)]:
+            row = QWidget()
+            column = QVBoxLayout(row)
+            column.setContentsMargins(0, 0, 0, 0)
+            column.setSpacing(6)
+            label.setBuddy(field)
+            column.addWidget(label)
+            column.addWidget(field)
+            form.addWidget(row)
+            if field is self.login:
+                self.login_row = row
+        content.addWidget(self.fields)
+        self.mode.buttonClicked[int].connect(self.change_mode)
         self.remember = QCheckBox("Запомнить сессию на этом устройстве")
         self.remember.setChecked(settings.get("remember_keys", False))
-        layout.addWidget(self.remember)
+        content.addWidget(self.remember)
         self.status = QLabel("")
+        self.status.setObjectName("status")
         self.status.setWordWrap(True)
-        layout.addWidget(self.status)
+        content.addWidget(self.status)
         self.button = QPushButton("Войти")
+        self.button.setCursor(Qt.PointingHandCursor)
+        self.button.setDefault(True)
         self.button.clicked.connect(self.sign_in)
-        self.password.returnPressed.connect(self.sign_in)
-        layout.addWidget(self.button)
+        content.addWidget(self.button)
+        self.resume_button = None
         if settings.get("server_token", "").startswith("session."):
-            resume = QPushButton("Продолжить сохранённую сессию")
-            resume.clicked.connect(self.resume_session)
-            layout.addWidget(resume)
+            self.resume_button = QPushButton("Продолжить сохранённую сессию")
+            self.resume_button.setObjectName("resume")
+            self.resume_button.clicked.connect(self.resume_session)
+            content.addWidget(self.resume_button)
+        layout.addWidget(card)
+        layout.addStretch()
+
+    def selected_mode(self):
+        return "internal" if self.mode.checkedId() == 1 else "user"
+
+    def set_busy(self, busy):
+        for widget in (self.fields, self.role_selector, self.remember, self.button, self.resume_button):
+            if widget is not None:
+                widget.setEnabled(not busy)
+        self.button.setText("Входим…" if busy else "Войти")
 
     def resume_session(self):
         if self.worker is not None:
@@ -91,30 +169,32 @@ class LoginDialog(QDialog):
                 self.api = api
         self.worker.result.connect(result)
         self.worker.finished.connect(self.finished_login)
+        self.set_busy(True)
         self.worker.start()
 
-    def change_mode(self):
-        internal = self.mode.currentData() == "internal"
+    def change_mode(self, _index=None):
+        internal = self.selected_mode() == "internal"
         self.login.setEnabled(not internal)
-        self.login.setVisible(not internal)
-        self.login_label.setVisible(not internal)
+        self.login_row.setVisible(not internal)
         self.password.clear()
         self.password_label.setText("Пароль сервера" if internal else "Пароль пользователя")
+        self.role_hint.setText("Для входа нужен только адрес и пароль сервера." if internal else "Используйте логин и пароль, выданные администратором.")
+        self.status.clear()
 
     def sign_in(self):
         if self.worker is not None:
             return
         try:
             url = normalize_server_url(self.url.text())
-            if not self.password.text() or (self.mode.currentData() == "user" and not self.login.text().strip()):
+            if not self.password.text() or (self.selected_mode() == "user" and not self.login.text().strip()):
                 raise ValueError("Заполните учётные данные.")
         except ValueError as error:
             self.status.setText(str(error))
             return
         api = ApiClient(url, token="login")
-        mode, login, password = self.mode.currentData(), self.login.text(), self.password.text()
-        self.button.setEnabled(False)
-        self.status.setText("Входим…")
+        mode, login, password = self.selected_mode(), self.login.text(), self.password.text()
+        self.set_busy(True)
+        self.status.clear()
         self.worker = AccountTask(lambda: api.login(mode, login, password), self)
         def result(value, error):
             if error:
@@ -133,7 +213,7 @@ class LoginDialog(QDialog):
     def finished_login(self):
         self.worker.deleteLater()
         self.worker = None
-        self.button.setEnabled(True)
+        self.set_busy(False)
         if self.api is not None:
             self.password.clear()
             self.accept()
@@ -177,14 +257,14 @@ class UsersTab(QWidget):
         scroll.setWidget(self.rows)
         layout.addWidget(scroll, 1)
         if api.identity.get("internal"):
-            layout.addWidget(QLabel("Пароль сервера · только internal"))
+            layout.addWidget(QLabel("Пароль сервера"))
             self.current = password_field()
             self.new = password_field()
             self.current.setPlaceholderText("Текущий пароль сервера")
             self.new.setPlaceholderText("Новый пароль сервера")
             layout.addWidget(self.current)
             layout.addWidget(self.new)
-            change = QPushButton("Изменить пароль сервера и завершить сессии internal")
+            change = QPushButton("Изменить пароль сервера")
             change.clicked.connect(self.change_password)
             layout.addWidget(change)
 

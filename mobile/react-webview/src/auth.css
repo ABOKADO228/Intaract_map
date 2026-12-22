@@ -1,4 +1,26 @@
-.auth-screen { min-height:100dvh; display:grid; place-items:center; background:#edf4f0; padding:24px; box-sizing:border-box; font:14px 'Segoe UI',sans-serif; }
+.auth-screen { min-height:100dvh; display:grid; place-items:center; background:radial-gradient(ellipse at 15% 15%,#dcece3 0,transparent 55%),#f1f6f2; padding:32px 20px; box-sizing:border-box; font:14px/1.5 'Segoe UI',system-ui,sans-serif; color:#243d35; }
+.auth-card.map-settings-panel { width:min(460px,100%); max-height:none; padding:36px; border:1px solid #dfe9e3; border-radius:24px; box-shadow:0 16px 54px #264d3c0d; }
+.auth-card .settings-eyebrow { margin:0 0 12px; color:#247663; font-weight:700; letter-spacing:2px; }
+.auth-card h2 { font-size:28px; line-height:1.2; letter-spacing:-.7px; color:#1e3c30; }
+.auth-card .auth-subtitle { margin:10px 0 26px; color:#73867c; }
+.auth-card .auth-roles { display:flex; gap:4px; padding:4px; background:#edf3ef; border-radius:12px; }
+.auth-roles legend { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+.auth-card .auth-roles label { flex:1; position:relative; margin:0; cursor:pointer; }
+.auth-card .auth-roles input[type=radio] { position:absolute; opacity:0; width:1px; height:1px; padding:0; margin:0; }
+.auth-roles label > span { display:block; padding:11px 6px; border-radius:9px; text-align:center; font-size:13px; font-weight:600; color:#688074; transition:background .15s,color .15s; }
+.auth-roles input:checked + span { background:#247663; color:white; box-shadow:0 2px 6px #2476631a; }
+.auth-roles input:focus-visible + span { outline:2px solid #6caa90; outline-offset:2px; }
+.auth-card .auth-role-hint { min-height:38px; margin:12px 0 20px; color:#73867c; font-size:12px; }
+.auth-card label { margin:16px 0; color:#365445; font-size:13px; }
+.auth-card input:not([type=checkbox]):not([type=radio]) { min-height:46px; background:#fbfdfb; padding:12px 14px; border-color:#d9e5dd; font:inherit; transition:border-color .15s,box-shadow .15s; }
+.auth-card input::placeholder { color:#9aa99f; }
+.auth-card input:focus { outline:none; border-color:#247663; background:white; box-shadow:0 0 0 3px #24766312; }
+.auth-card .map-settings-checkbox { margin:20px 0; font-size:12px; color:#637a6b; }
+.auth-card .auth-submit, .auth-card .auth-resume { display:block; width:100%; min-height:46px; font-size:14px; font-weight:600; }
+.auth-card .auth-submit:hover { background:#1b6453; }
+.auth-card .auth-resume { margin-top:10px; background:#edf5ef; color:#247663; border:0; }
+.auth-card fieldset:disabled .auth-roles label { cursor:wait; opacity:.65; }
+@media(max-width:480px) { .auth-screen { padding:20px 14px; } .auth-card.map-settings-panel { padding:28px 22px; border-radius:20px; } .auth-card h2 { font-size:25px; } }
 .account-app { height:100dvh; display:flex; flex-direction:column; }
 .account-nav { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 12px; background:#fff; border-bottom:1px solid #dce7dc; font:13px 'Segoe UI',sans-serif; }
 .account-nav span { margin-left:auto; overflow-wrap:anywhere; }

@@ -291,7 +291,7 @@ class MapApp(QMainWindow):
             self.tabs.setTabVisible(1, identity.get("role") == "admin")
             self.tabs.currentChanged.connect(lambda index: self.users_tab.load_users() if index == 1 else None)
             self.setCentralWidget(self.tabs)
-            logout = QPushButton("Выйти · " + identity["login"])
+            logout = QPushButton("Выйти · " + ("Администратор" if identity.get("internal") else identity["login"]))
             logout.clicked.connect(self.logout)
             self.statusBar().addPermanentWidget(logout)
 
