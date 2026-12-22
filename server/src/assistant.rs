@@ -135,6 +135,7 @@ impl Assistant {
                 self.base_url.trim_end_matches('/')
             ))
             .bearer_auth(key)
+            .headers(provider_headers(&url, model)?)
             .json(
                 &json!({"model": model, "response_format": {"type": "json_object"},
                 "messages": messages}),
@@ -172,6 +173,38 @@ impl Assistant {
             .unwrap_or("")
             .to_string())
     }
+}
+fn provider_headers(url: &reqwest::Url, model: &str) -> Result<reqwest::header::HeaderMap> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    if matches!(
+        url.host_str(),
+        Some("ai.api.cloud.yandex.net" | "llm.api.cloud.yandex.net")
+    ) {
+        let folder = model
+            .strip_prefix("gpt://")
+            .and_then(|value| value.split_once('/'))
+            .filter(|(folder, name)| {
+                !folder.is_empty()
+                    && !name.is_empty()
+                    && folder
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+            .map(|(folder, _)| folder)
+            .ok_or_else(|| {
+                bad("Для Yandex AI Studio укажите модель gpt://<Folder ID>/<модель>.")
+            })?;
+        headers.insert(
+            "OpenAI-Project",
+            reqwest::header::HeaderValue::from_str(folder)
+                .map_err(|_| bad("Некорректный Folder ID Yandex AI Studio."))?,
+        );
+        headers.insert(
+            "x-data-logging-enabled",
+            reqwest::header::HeaderValue::from_static("false"),
+        );
+    }
+    Ok(headers)
 }
 fn upstream(message: &str) -> ApiError {
     ApiError(StatusCode::BAD_GATEWAY, message.into())
@@ -360,6 +393,34 @@ mod tests {
                 .timeout(Duration::from_secs(3))
                 .build()
                 .unwrap(),
+        }
+    }
+
+    #[test]
+    fn yandex_requests_scope_the_folder_and_disable_content_logging_only_for_yandex() {
+        let model = "gpt://b1g-example/qwen4-35b-a3b";
+        for host in ["ai.api.cloud.yandex.net", "llm.api.cloud.yandex.net"] {
+            let url = reqwest::Url::parse(&format!("https://{host}/v1")).unwrap();
+            let headers = provider_headers(&url, model).unwrap();
+            assert_eq!(headers["OpenAI-Project"], "b1g-example");
+            assert_eq!(headers["x-data-logging-enabled"], "false");
+            for invalid in [
+                "qwen4-35b-a3b",
+                "gpt:///qwen4-35b-a3b",
+                "gpt://b1g-example/",
+                "gpt://<folder>/qwen4-35b-a3b",
+                "gpt://bad\r\nfolder/model",
+            ] {
+                assert!(provider_headers(&url, invalid).is_err());
+            }
+        }
+        for host in [
+            "api.deepseek.com",
+            "openrouter.ai",
+            "ai.api.cloud.yandex.net.example.com",
+        ] {
+            let url = reqwest::Url::parse(&format!("https://{host}/v1")).unwrap();
+            assert!(provider_headers(&url, model).unwrap().is_empty());
         }
     }
 
