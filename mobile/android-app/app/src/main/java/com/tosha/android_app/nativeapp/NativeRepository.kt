@@ -1,7 +1,9 @@
 package com.tosha.android_app.nativeapp
 
+import android.net.Uri
 import android.content.Context
 import android.util.Base64
+import android.util.AtomicFile
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -12,9 +14,14 @@ internal const val CONNECTION_DRAFT = "intaract-map.connection-draft.v1"
 internal const val HISTORY = "intaract-map.ai-history.v1"
 internal fun mapKey(server: String) = "intaract-map.map-draft.v1:$server"
 internal fun aiKey(server: String) = "intaract-map.ai-draft.v1:$server"
+internal fun historyKey(server: String) = "$HISTORY:${Uri.encode(server.trim().trimEnd('/'), "!'()*")}"
 internal fun pointKey(server: String) = "native.points:map.offline.points.v1:$server"
 
 internal class NativeRepository(val context: Context, val db: NativeDatabase) {
+    private companion object {
+        val historyLock = Any()
+        const val LEGACY_HISTORY_OWNER = "$HISTORY.legacy-owner"
+    }
     fun settings(): JSONObject = db.json(SETTINGS) { JSONObject().put("serverUrl", "").put("serverToken", "").put("rememberKeys", false) }.also {
         if (!it.optBoolean("rememberKeys")) it.put("serverToken", "")
     }
@@ -64,7 +71,57 @@ internal class NativeRepository(val context: Context, val db: NativeDatabase) {
         }
         return added
     }
-    fun history(): JSONObject = db.json(HISTORY) { JSONObject().put("version", 1).put("sessions", JSONArray()) }
+    private fun emptyHistory() = JSONObject().put("version", 1).put("sessions", JSONArray())
+    private fun historyRow(key: String) = db.text(key)
+    private fun historyFile(stored: JSONObject): AtomicFile? = stored.optString("_nativeFile")
+        .takeIf { it.matches(Regex("[a-zA-Z0-9-]+\\.json")) }
+        ?.let { AtomicFile(File(context.filesDir, "native-ai-history/$it")) }
+    private fun decodeHistory(raw: String): JSONObject {
+        val stored = JSONObject(raw)
+        return historyFile(stored)?.openRead()?.bufferedReader(Charsets.UTF_8)?.use { JSONObject(it.readText()) } ?: stored
+    }
+    /** Recovery-only legacy view; server histories never write or clear this original copy. */
+    fun history(): JSONObject = synchronized(historyLock) { historyRow(HISTORY)?.let(::decodeHistory) ?: emptyHistory() }
+    fun history(server: String): JSONObject = synchronized(historyLock) {
+        if (server.isBlank()) return@synchronized emptyHistory()
+        historyRow(historyKey(server))?.let { return@synchronized decodeHistory(it) }
+        val nativePrevious = historyRow("$HISTORY:$server")?.let(::decodeHistory)
+        val owner = db.text(LEGACY_HISTORY_OWNER) ?: db.text("native.ai-history.legacy-owner.v1")
+        val unclaimed = owner == null
+        val owned = owner == historyKey(server) || owner == server
+        val initial = nativePrevious ?: if (unclaimed || owned) history() else emptyHistory()
+        writeHistory(server, initial, claimLegacy = unclaimed)
+        initial
+    }
+    fun saveHistory(server: String, history: JSONObject) = synchronized(historyLock) {
+        require(server.isNotBlank()) { "Укажите сервер для сохранения диалога" }
+        history.getJSONArray("sessions")
+        // Establish ownership even when the first operation is a save or scoped clear.
+        if (historyRow(historyKey(server)) == null) this.history(server)
+        writeHistory(server, history)
+    }
+    private fun writeHistory(server: String, history: JSONObject, claimLegacy: Boolean = false) {
+        val key = historyKey(server)
+        val previous = historyRow(key)?.let(::JSONObject)?.let(::historyFile)
+        val directory = File(context.filesDir, "native-ai-history").also { check(it.isDirectory || it.mkdirs()) { "Не удалось сохранить историю" } }
+        val file = File(directory, "${newId()}.json")
+        val atomic = AtomicFile(file)
+        val stream = atomic.startWrite()
+        try { stream.write(history.toString().toByteArray(Charsets.UTF_8)); atomic.finishWrite(stream) }
+        catch (e: Exception) { atomic.failWrite(stream); throw e }
+        val database = db.writableDatabase
+        var committed = false
+        try {
+            database.beginTransaction()
+            try {
+                db.put(key, JSONObject().put("version", 1).put("_nativeFile", file.name).toString())
+                if (claimLegacy && db.text(LEGACY_HISTORY_OWNER) == null) db.put(LEGACY_HISTORY_OWNER, historyKey(server))
+                database.setTransactionSuccessful()
+            } finally { database.endTransaction() }
+            committed = true
+        } finally { if (!committed) atomic.delete() }
+        previous?.delete()
+    }
     fun areas(server: String): List<JSONObject> = db.entries("native.area:").map { JSONObject(it.second) }.filter { it.optString("server") == server }.sortedBy { it.optLong("savedAt") }
     fun areaDirectory(id: String): File {
         val name = MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString("") { "%02x".format(it) }

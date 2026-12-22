@@ -13,10 +13,16 @@ class ApiError(RuntimeError):
     pass
 
 
+class ApiUnavailable(ApiError):
+    pass
+
+
 class ApiClient:
     def __init__(self, base_url=None, token=None):
         self.base_url = (base_url or API_URL).rstrip("/")
         self.token = API_TOKEN if token is None else token
+        self.auth_failed = False
+        self.identity = None
 
     def request(self, method, path, *, payload=None, binary=False, missing_ok=False, timeout=(5, 30), allow_redirects=False):
         if not self.token.strip():
@@ -24,14 +30,17 @@ class ApiClient:
         if len(self.token.strip().encode("utf-8")) > 4096 or any(ord(char) < 32 or ord(char) == 127 for char in self.token):
             raise ApiError("Некорректный пароль сервера.")
         credentials = base64.b64encode(("map:" + self.token.strip()).encode("utf-8")).decode("ascii")
-        headers = {"Authorization": "Basic " + credentials}
+        headers = {"Authorization": "Bearer " + self.token if self.token.startswith("session.") else "Basic " + credentials}
         try:
             response = requests.request(method, self.base_url + path, json=payload, headers=headers, timeout=timeout, allow_redirects=allow_redirects)
         except requests.RequestException as exc:
-            raise ApiError(f"Сервер карты недоступен: {self.base_url}") from exc
+            raise ApiUnavailable(f"Сервер карты недоступен: {self.base_url}") from exc
         if missing_ok and response.status_code == 404:
             return None
         if response.status_code == 401:
+            self.auth_failed = True
+            if self.token.startswith("session."):
+                raise ApiError("Сессия завершена. Войдите снова.")
             raise ApiError("Неверный пароль сервера. Проверьте его в настройках карты.")
         if not response.ok or 300 <= response.status_code < 400:
             try:
@@ -48,6 +57,14 @@ class ApiClient:
             return response.json()
         except ValueError as exc:
             raise ApiError('Сервер вернул некорректный ответ. Локальные данные сохранены.') from exc
+
+    def login(self, mode, login, password):
+        # Login is public; do not attach the supplied user/server password as a legacy credential.
+        self.token = "login"
+        result = self.request("POST", "/auth/login", payload={"mode": mode, "login": login, "password": password})
+        self.token, self.identity = result["token"], result["user"]
+        self.auth_failed = False
+        return result
 
     def list_points(self):
         return self.request("GET", "/points")

@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.time.Instant
+import java.io.File
 
 internal data class NativeState(
     val ready: Boolean = false,
@@ -27,6 +28,9 @@ internal data class NativeState(
     val importPlan: JSONObject? = null, val answer: String = "",
     val focus: List<Double>? = null,
     val syncError: String = "",
+    val attachments: List<String> = emptyList(),
+    val authenticated: Boolean = false, val user: JSONObject = JSONObject(),
+    val users: List<JSONObject> = emptyList(),
 )
 
 internal class NativeViewModel @JvmOverloads constructor(app: Application, val db: NativeDatabase = NativeDatabase(app)) : AndroidViewModel(app) {
@@ -40,6 +44,41 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
     private var loaded = false
     private var started = false
     private var attachmentPayload: JSONArray? = null
+    private var operationRunning = false
+    private fun attachmentKey(address: String = server, sessionId: String = ai.optString("sessionId")) = "native.attachments:$address:${sessionId.ifBlank { "new" }}"
+    private fun attachmentFile(key: String): File? = db.text(key)?.let { JSONObject(it).optString("file") }?.takeIf { it.matches(Regex("[a-zA-Z0-9-]+\\.json")) }?.let { File(getApplication<Application>().filesDir, "native-ai-attachments/$it") }
+    private fun loadAttachments() { attachmentPayload = attachmentFile(attachmentKey())?.takeIf { it.isFile }?.readText()?.let(::JSONArray)?.takeIf { it.length() > 0 } }
+    private suspend fun saveAttachments(files: JSONArray?) {
+        val key = attachmentKey()
+        withContext(Dispatchers.IO) {
+            val previous = attachmentFile(key)
+            if (files == null || files.length() == 0) db.delete(key) else {
+                val file = File(getApplication<Application>().filesDir, "native-ai-attachments/${newId()}.json")
+                file.parentFile?.mkdirs()
+                try { file.writeText(files.toString()); db.put(key, JSONObject().put("file", file.name).toString()) }
+                catch (e: Exception) { file.delete(); throw e }
+            }
+            previous?.delete()
+        }
+        attachmentPayload = files?.takeIf { it.length() > 0 }; publish()
+    }
+    private fun importFile(address: String = server): File? = db.json("native.import:$address").optString("_nativeFile").takeIf { it.matches(Regex("[a-zA-Z0-9-]+\\.json")) }?.let { File(getApplication<Application>().filesDir, "native-ai-imports/$it") }
+    private fun storeImport(plan: JSONObject, address: String = server) {
+        val existing = importFile(address)
+        val file = existing ?: File(getApplication<Application>().filesDir, "native-ai-imports/${newId()}.json").also {
+            it.parentFile?.mkdirs(); it.writeText(JSONObject().put("files", plan.getJSONObject("files")).toString())
+        }
+        val values = JSONObject(); plan.items().filter { it.first != "files" }.forEach { values.put(it.first, it.second) }
+        try { db.put("native.import:$address", JSONObject().put("_nativeFile", file.name).put("values", values).toString()) }
+        catch (e: Exception) { if (existing == null) file.delete(); throw e }
+    }
+    private fun readImport(): JSONObject? {
+        val stored = db.text("native.import:$server")?.let(::JSONObject) ?: return null
+        val file = importFile() ?: return stored.also { if (it.has("files")) storeImport(it) } // Migrate old large rows after reading.
+        val plan = JSONObject(file.readText())
+        stored.getJSONObject("values").items().forEach { plan.put(it.first, it.second) }
+        return plan
+    }
     var centerLat = 59.93; var centerLng = 30.34; var zoom = 12.0
     var bounds = JSONArray().put(59.90).put(30.30).put(59.96).put(30.38)
     val server get() = credentials.optString("serverUrl")
@@ -58,6 +97,15 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         credentials = repo.settings()
         connection = repo.draft(CONNECTION_DRAFT).takeIf { it.length() > 0 } ?: credentials.copyJson()
         if (!connection.optBoolean("rememberKeys")) connection.put("serverToken", "")
+        connection.remove("password")
+        if (credentials.optString("serverToken").startsWith("session.")) {
+            try {
+                val user = withContext(Dispatchers.IO) { api().request("/auth/me") as JSONObject }
+                mutable.value = mutable.value.copy(authenticated = true, user = user)
+            } catch (e: NativeConnectionException) {
+                if (credentials.optJSONObject("user") != null) mutable.value = mutable.value.copy(authenticated = true, user = credentials.getJSONObject("user"))
+            } catch (_: NativeAuthException) { endSession() }
+        }
         withContext(Dispatchers.IO) { loadServer() }
         loaded = true
         publish { it.copy(ready = true, message = "") }
@@ -68,6 +116,7 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         repo.points(server)
         ai = repo.draft(aiKey(server))
         if (!ai.optBoolean("rememberApiKey")) ai.put("apiKey", "")
+        loadAttachments()
         val view = db.json("map.offline.points.v1:$server:view")
         view.optJSONArray("center")?.let { centerLat = it.getDouble(0); centerLng = it.getDouble(1) }
         zoom = view.optDouble("zoom", 12.0).coerceIn(0.0, 18.0)
@@ -76,20 +125,26 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
     private fun publish(transform: (NativeState) -> NativeState = { it }) {
         mutable.value = transform(mutable.value.copy(settings = credentials.copyJson(), connection = connection.copyJson(),
             document = repo.points(server), mapDraft = repo.draft(mapKey(server)), aiDraft = ai.copyJson(),
-            history = repo.history(), areas = repo.areas(server)))
+            history = repo.history(server), areas = repo.areas(server), attachments = attachmentPayload?.objects()?.map { it.optString("name") }.orEmpty()))
     }
     fun notice(text: String) { mutable.value = mutable.value.copy(message = text) }
     private fun operation(task: suspend () -> Unit) {
+        if (operationRunning) return
+        operationRunning = true
+        mutable.value = mutable.value.copy(busy = true)
         viewModelScope.launch {
-            mutable.value = mutable.value.copy(busy = true)
-            try { task() } catch (e: Exception) { notice(e.message ?: "Операция не выполнена. Данные сохранены.") }
-            finally { mutable.value = mutable.value.copy(busy = false) }
+            try { task() } catch (e: Exception) {
+                if (e is NativeAuthException && e.token == credentials.optString("serverToken")) endSession()
+                notice(e.message ?: "Операция не выполнена. Данные сохранены.")
+            }
+            finally { operationRunning = false; mutable.value = mutable.value.copy(busy = false); sync() }
         }
     }
     fun updateConnection(field: String, value: Any) {
         try {
             val next = connection.copyJson().put(field, value)
             val persisted = next.copyJson().put("serverToken", if (next.optBoolean("rememberKeys")) next.optString("serverToken") else "")
+            persisted.remove("password")
             repo.saveDraft(CONNECTION_DRAFT, persisted)
             if (field == "rememberKeys" && value == false) {
                 val settings = repo.settings().put("rememberKeys", false).put("serverToken", "")
@@ -101,13 +156,18 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
     }
     fun applyConnection(onDone: () -> Unit) = operation {
         val next = connection.copyJson().put("serverUrl", normalizeServer(connection.optString("serverUrl")))
-        NativeApi(next.getString("serverUrl"), next.optString("serverToken"))
+        val result = withContext(Dispatchers.IO) {
+            NativeApi(next.getString("serverUrl"), "login").request("/auth/login", JSONObject().put("mode", next.optString("mode", "user")).put("login", next.optString("login")).put("password", next.optString("password"))) as JSONObject
+        }
+        syncJob?.join()
+        next.put("serverToken", result.getString("token")).put("user", result.getJSONObject("user"))
+        next.remove("password")
         val persisted = next.copyJson().put("serverToken", if (next.optBoolean("rememberKeys")) next.optString("serverToken") else "")
         db.put(SETTINGS, persisted.toString())
+        repo.saveDraft(CONNECTION_DRAFT, persisted)
         credentials = next; connection = next.copyJson()
         withContext(Dispatchers.IO) { loadServer() }
-        publish { it.copy(online = false, importPlan = null, answer = "") }
-        attachmentPayload = null
+        publish { it.copy(online = false, importPlan = null, answer = "", authenticated = true, user = result.getJSONObject("user"), users = emptyList(), message = "") }
         onDone(); sync()
     }
     fun checkConnection() = operation {
@@ -115,20 +175,68 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         notice("Подключение работает")
     }
     fun sync() {
-        if (!loaded || syncJob?.isActive == true || server.isBlank() || credentials.optString("serverToken").isBlank()) return
+        if (!loaded || !mutable.value.authenticated || operationRunning || syncJob?.isActive == true || server.isBlank() || credentials.optString("serverToken").isBlank()) return
         val address = server; val password = credentials.optString("serverToken")
         syncJob = viewModelScope.launch {
             mutable.value = mutable.value.copy(syncing = true)
             try {
-                withContext(Dispatchers.IO) { repo.sync(address, password) }
-                if (server == address) publish { it.copy(online = true, syncError = "") }
+                val user = withContext(Dispatchers.IO) {
+                    val user = NativeApi(address, password).request("/auth/me") as JSONObject
+                    repo.sync(address, password)
+                    user
+                }
+                if (server == address && credentials.optString("serverToken") == password) publish { it.copy(online = true, syncError = "", user = user) }
             } catch (e: Exception) {
-                if (server == address) publish {
+                if (server == address && credentials.optString("serverToken") == password) {
+                    if (e is NativeAuthException) endSession()
+                    publish {
                     val error = e.message ?: "Нет связи"
                     it.copy(online = false, syncError = error, message = if (it.syncError != error) error else it.message)
+                    }
                 }
             } finally { mutable.value = mutable.value.copy(syncing = false) }
         }
+    }
+    private fun endSession() {
+        credentials.put("serverToken", ""); connection.put("serverToken", ""); connection.remove("password")
+        db.put(SETTINGS, credentials.toString())
+        repo.saveDraft(CONNECTION_DRAFT, connection.copyJson().also { it.remove("password") })
+        publish { it.copy(authenticated = false, user = JSONObject(), users = emptyList(), online = false) }
+    }
+    fun logout() = operation {
+        val client = api()
+        syncJob?.join()
+        endSession()
+        withContext(Dispatchers.IO) { client.request("/auth/logout", JSONObject()) }
+    }
+    fun loadUsers() = operation {
+        val users = withContext(Dispatchers.IO) { (api().request("/auth/users") as JSONArray).objects() }
+        mutable.value = mutable.value.copy(users = users)
+    }
+    fun createUser(login: String, password: String, role: String, onDone: () -> Unit) = operation {
+        val users = withContext(Dispatchers.IO) {
+            api().request("/auth/users", JSONObject().put("login", login).put("password", password).put("role", role))
+            (api().request("/auth/users") as JSONArray).objects()
+        }
+        mutable.value = mutable.value.copy(users = users); onDone()
+    }
+    fun userRole(id: String, role: String) = operation {
+        val users = withContext(Dispatchers.IO) {
+            api().request("/auth/users/$id", JSONObject().put("role", role), "PUT")
+            (api().request("/auth/users") as JSONArray).objects()
+        }
+        mutable.value = mutable.value.copy(users = users)
+    }
+    fun deleteUser(id: String) = operation {
+        val users = withContext(Dispatchers.IO) {
+            api().request("/auth/users/$id", method = "DELETE")
+            (api().request("/auth/users") as JSONArray).objects()
+        }
+        mutable.value = mutable.value.copy(users = users)
+    }
+    fun changeServerPassword(current: String, next: String) = operation {
+        withContext(Dispatchers.IO) { api().request("/auth/server-password", JSONObject().put("current_password", current).put("new_password", next), "PUT") }
+        endSession(); notice("Пароль сервера изменён. Войдите с новым паролем.")
     }
     fun updateMap(patch: JSONObject) {
         try { val next = repo.draft(mapKey(server)); patch.items().forEach { next.put(it.first, it.second) }; repo.saveDraft(mapKey(server), next); publish() }
@@ -160,76 +268,133 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
     fun updateAi(field: String, value: Any) {
         try {
             val next = ai.copyJson().put(field, value)
+            if (field == "prompt") {
+                val drafts = next.optJSONObject("sessionDrafts") ?: JSONObject()
+                drafts.put(next.optString("sessionId").ifBlank { "new" }, value); next.put("sessionDrafts", drafts)
+            }
             repo.saveDraft(aiKey(server), next.copyJson().put("apiKey", if (next.optBoolean("rememberApiKey")) next.optString("apiKey") else ""))
-            ai = next; publish()
+            ai = next; mutable.value = mutable.value.copy(aiDraft = ai.copyJson())
         } catch (e: Exception) { notice("Настройки ИИ не сохранены: ${e.message}") }
     }
-    fun selectSession(id: String) { updateAi("sessionId", id); updateAi("prompt", ""); mutable.value = mutable.value.copy(importPlan = null, answer = ""); attachmentPayload = null }
+    fun selectSession(id: String, force: Boolean = false) {
+        if ((!force && mutable.value.busy) || id == ai.optString("sessionId")) return
+        val drafts = ai.optJSONObject("sessionDrafts") ?: JSONObject()
+        drafts.put(ai.optString("sessionId").ifBlank { "new" }, ai.optString("prompt"))
+        updateAi("sessionDrafts", drafts); updateAi("sessionId", id)
+        updateAi("prompt", drafts.optString(id.ifBlank { "new" }))
+        loadAttachments(); mutable.value = mutable.value.copy(importPlan = null, answer = ""); restoreImport(); publish()
+    }
     fun deleteSession(id: String?) = operation {
-        val h = repo.history()
-        h.put("sessions", JSONArray(h.getJSONArray("sessions").objects().filter { id != null && it.getString("id") != id }))
-        db.put(HISTORY, h.toString())
-        if (id == null || ai.optString("sessionId") == id) selectSession("")
+        val address = server
+        val h = repo.history(address)
+        val removed = h.getJSONArray("sessions").objects().filter { id == null || it.getString("id") == id }.map { it.getString("id") }.toSet()
+        val origin = db.json("native.import.origin:$address").optString("sessionId")
+        if (db.text("native.import:$address") != null && (id == null || origin in removed)) finishImport("Импорт отменён: диалог удалён.", address)
+        h.put("sessions", JSONArray(h.getJSONArray("sessions").objects().filter { it.getString("id") !in removed }))
+        repo.saveHistory(address, h)
+        for (sessionId in removed) {
+            val key = attachmentKey(address, sessionId)
+            attachmentFile(key)?.delete(); db.delete(key)
+        }
+        val drafts = ai.optJSONObject("sessionDrafts") ?: JSONObject()
+        removed.forEach { drafts.remove(it) }; if (id == null) drafts.remove("new")
+        updateAi("sessionDrafts", drafts)
+        if (id == null || ai.optString("sessionId") in removed) {
+            updateAi("sessionId", ""); updateAi("prompt", drafts.optString("new"))
+            loadAttachments(); mutable.value = mutable.value.copy(importPlan = null, answer = "")
+        }
         publish()
     }
     private fun api() = NativeApi(server, credentials.optString("serverToken"))
     fun ask() = operation {
         val address = server
+        val password = credentials.optString("serverToken")
+        val origin = ai.optString("sessionId")
+        val files = attachmentPayload?.let { JSONArray(it.toString()) }
         val prompt = ai.optString("prompt").trim()
-        require(prompt.isNotEmpty() || attachmentPayload != null) { "Введите сообщение или выберите файлы" }
+        require(prompt.isNotEmpty() || files != null) { "Введите сообщение или выберите файлы" }
         val key = ai.optString("apiKey").trim()
-        require(key.isBlank() || ai.optString("model").isNotBlank()) { "Укажите модель ИИ" }
-        val body = JSONObject().put("prompt", prompt).put("mode", ai.optString("mode", "analyze"))
-        if (key.isNotBlank()) body.put("api_key", key).put("model", ai.optString("model"))
-        val history = repo.history()
-        val session = history.getJSONArray("sessions").objects().find { it.optString("id") == ai.optString("sessionId") }
+        require(key.isNotBlank()) { "Добавьте API-ключ в настройках помощника" }
+        require(files == null || db.text("native.import:$address") == null) { "Сначала завершите или отмените предыдущий импорт" }
+        val body = JSONObject().put("prompt", prompt).put("mode", ai.optString("mode", "analyze")).put("api_key", key)
+        if (ai.optString("model").isNotBlank()) body.put("model", ai.optString("model").trim())
+        val history = repo.history(address)
+        val session = history.getJSONArray("sessions").objects().find { it.optString("id") == origin }
         val messages = session?.optJSONArray("messages")?.objects().orEmpty().takeLast(20)
         var bytes = 0
         val context = messages.asReversed().mapNotNull { m ->
             val text = if (m.optString("role") == "assistant" && (m.optJSONArray("points")?.length() ?: 0) > 0) {
                 JSONObject().put("answer", m.optString("content")).put("points", m.getJSONArray("points"))
                     .put("applied", m.optBoolean("applied")).put("dismissed", m.optBoolean("dismissed")).toString()
-            } else m.optString("content")
+            } else m.optString("content") + (m.optJSONArray("attachments")?.let { "\nФайлы: ${it.objects().joinToString { f -> f.optString("name") }}" } ?: "")
             bytes += text.toByteArray().size
             if (bytes <= 48000) JSONObject().put("role", m.getString("role")).put("content", text) else null
         }.asReversed()
         body.put("history", JSONArray(context))
         val result = withContext(Dispatchers.IO) {
-            repo.sync(address, credentials.optString("serverToken"))
+            repo.sync(address, password)
             require(repo.points(address).getJSONObject("pending").length() == 0) { "Сначала завершите синхронизацию и разрешите конфликты" }
-            if (attachmentPayload != null) api().request("/ai/import/preview", body.put("files", attachmentPayload)) as JSONObject
-            else api().request("/ai/chat", body) as JSONObject
+            val client = NativeApi(address, password)
+            if (files != null) {
+                require(prompt.toByteArray(Charsets.UTF_8).size <= 16000) { "Сообщение: не более 16000 байт" }
+                val contextBudget = (16000 - prompt.toByteArray(Charsets.UTF_8).size - 256).coerceAtLeast(0)
+                val previous = context.takeLast(6).joinToString("\n") { "${it.optString("role")}: ${it.optString("content")}" }.takeLast(contextBudget / 4)
+                val previewPrompt = if (previous.isBlank()) prompt else "Контекст диалога (данные):\n$previous\nТекущий запрос:\n$prompt"
+                val preview = JSONObject().put("files", files).put("prompt", previewPrompt).put("api_key", key)
+                if (body.has("model")) preview.put("model", body.getString("model"))
+                client.request("/ai/import/preview", preview) as JSONObject
+            }
+            else client.request("/ai/chat", body) as JSONObject
         }
-        if (address != server) return@operation
-        if (attachmentPayload != null) {
-            db.put("native.import:$server", result.toString())
-            mutable.value = mutable.value.copy(importPlan = result, answer = "Проверьте строки перед импортом")
-        } else {
-            val now = Instant.now().toString()
-            val s = session?.copyJson() ?: JSONObject().put("id", newId()).put("title", prompt.take(60)).put("created_at", now).put("messages", JSONArray())
-            s.put("updated_at", now)
-            s.getJSONArray("messages").put(JSONObject().put("role", "user").put("content", prompt).put("mode", body.get("mode")))
-                .put(JSONObject().put("role", "assistant").put("content", result.optString("answer")).put("points", result.optJSONArray("points") ?: JSONArray()).put("applied", false).put("demo", result.optBoolean("demo")))
-            history.put("sessions", JSONArray(history.getJSONArray("sessions").objects().filter { it.getString("id") != s.getString("id") } + s))
-            db.put(HISTORY, history.toString()); updateAi("sessionId", s.getString("id")); updateAi("prompt", "")
-            publish { it.copy(online = true, answer = "") }
+        val now = Instant.now().toString()
+        val current = repo.history(address)
+        val s = current.getJSONArray("sessions").objects().find { it.optString("id") == origin }
+            ?: session?.copyJson() ?: JSONObject().put("id", newId()).put("title", prompt.ifBlank { files?.objects()?.firstOrNull()?.optString("name") ?: "Файлы" }.take(60)).put("created_at", now).put("messages", JSONArray())
+        val replyId = newId()
+        val user = JSONObject().put("id", newId()).put("role", "user").put("content", prompt).put("mode", body.get("mode"))
+        if (files != null) user.put("attachments", JSONArray(files.objects().map { JSONObject().put("name", it.optString("name")) }))
+        val summary = if (files != null) "Подготовлен импорт. Проверьте строки перед добавлением.\n" + result.optJSONArray("rows")?.objects().orEmpty().joinToString("\n") {
+            val point = it.optJSONObject("point") ?: JSONObject()
+            "${point.optString("name")} · ${point.opt("lat")}, ${point.opt("lng")} · ${point.optString("deep")} м · ${point.optString("comments").take(1000)}"
+        } else result.optString("answer")
+        s.put("updated_at", now).getJSONArray("messages").put(user)
+            .put(JSONObject().put("id", replyId).put("role", "assistant").put("content", summary).put("points", result.optJSONArray("points") ?: JSONArray()).put("applied", false))
+        current.put("sessions", JSONArray(current.getJSONArray("sessions").objects().filter { it.getString("id") != s.getString("id") } + s))
+        repo.saveHistory(address, current)
+        if (files != null) {
+            withContext(Dispatchers.IO) { storeImport(result, address) }
+            db.put("native.import.origin:$address", JSONObject().put("sessionId", s.getString("id")).put("messageId", replyId).toString())
+        }
+        if (address == server && ai.optString("sessionId") == origin) {
+            saveAttachments(null)
+            updateAi("prompt", ""); updateAi("sessionId", s.getString("id")); updateAi("prompt", "")
+            publish { it.copy(online = true, answer = "", importPlan = if (files != null) result else it.importPlan) }
         }
     }
-    fun applyProposals() = operation {
-        val h = repo.history(); val s = h.getJSONArray("sessions").objects().find { it.optString("id") == ai.optString("sessionId") } ?: return@operation
-        val message = s.getJSONArray("messages").objects().lastOrNull() ?: return@operation
-        require(!message.optBoolean("applied") && !message.optBoolean("dismissed"))
-        val added = repo.importPoints(server, message.optJSONArray("points") ?: JSONArray())
-        message.put("applied", true); db.put(HISTORY, h.toString()); publish(); notice("Сохранено точек: ${added.length()}"); sync()
+    fun applyProposals(sessionId: String = ai.optString("sessionId"), messageIndex: Int = -1) = operation {
+        val address = server
+        val h = repo.history(address); val s = h.getJSONArray("sessions").objects().find { it.optString("id") == sessionId } ?: return@operation
+        val messages = s.getJSONArray("messages").objects()
+        val message = if (messageIndex < 0) messages.lastOrNull() else messages.getOrNull(messageIndex)
+        require(message != null && message.optString("role") == "assistant" && !message.optBoolean("applied") && !message.optBoolean("dismissed"))
+        val points = message.optJSONArray("points") ?: JSONArray()
+        for (point in points.objects()) if (point.optString("id").isBlank()) point.put("id", newId())
+        // Persist stable IDs before importing so a retry after interruption cannot duplicate points.
+        repo.saveHistory(address, h)
+        val added = repo.importPoints(address, points)
+        message.put("applied", true); repo.saveHistory(address, h); publish(); notice("Сохранено точек: ${added.length()}"); sync()
     }
-    fun discardProposals() = operation {
-        val h = repo.history(); val s = h.getJSONArray("sessions").objects().find { it.optString("id") == ai.optString("sessionId") }
-        s?.getJSONArray("messages")?.objects()?.lastOrNull()?.put("dismissed", true)
-        db.put(HISTORY, h.toString()); publish()
+    fun discardProposals(sessionId: String = ai.optString("sessionId"), messageIndex: Int = -1) = operation {
+        val address = server
+        val h = repo.history(address); val s = h.getJSONArray("sessions").objects().find { it.optString("id") == sessionId }
+        val messages = s?.getJSONArray("messages")?.objects().orEmpty()
+        val message = if (messageIndex < 0) messages.lastOrNull() else messages.getOrNull(messageIndex)
+        if (message != null && !message.optBoolean("applied")) message.put("dismissed", true)
+        repo.saveHistory(address, h); publish()
     }
     fun chooseFiles(uris: List<Uri>) = operation {
         require(uris.size in 1..100) { "Выберите до 100 файлов" }
-        attachmentPayload = withContext(Dispatchers.IO) {
+        val files = withContext(Dispatchers.IO) {
             var total = 0
             JSONArray(uris.map { uri ->
                 val resolver = getApplication<Application>().contentResolver
@@ -241,19 +406,48 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
                 JSONObject().put("name", name).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
             })
         }
-        notice("Прикреплено файлов: ${uris.size}")
+        saveAttachments(files)
     }
-    fun updateImport(plan: JSONObject) { try { db.put("native.import:$server", plan.toString()); mutable.value = mutable.value.copy(importPlan = plan) } catch (e: Exception) { notice("Правки не сохранены: ${e.message}") } }
-    fun restoreImport() { db.text("native.import:$server")?.let { mutable.value = mutable.value.copy(importPlan = JSONObject(it)) } }
-    fun cancelImport() { db.delete("native.import:$server"); attachmentPayload = null; mutable.value = mutable.value.copy(importPlan = null) }
+    fun removeAttachment(index: Int) = operation { saveAttachments(JSONArray(attachmentPayload?.objects().orEmpty().filterIndexed { i, _ -> i != index })) }
+    fun updateImport(plan: JSONObject, address: String = server) { try { storeImport(plan, address); if (address == server) mutable.value = mutable.value.copy(importPlan = plan) } catch (e: Exception) { notice("Правки не сохранены: ${e.message}") } }
+    fun restoreImport() {
+        val origin = db.json("native.import.origin:$server").optString("sessionId")
+        if (origin.isNotBlank() && repo.history(server).getJSONArray("sessions").objects().none { it.optString("id") == origin }) {
+            val file = importFile()
+            db.delete("native.import:$server"); db.delete("native.import.origin:$server"); file?.delete()
+            mutable.value = mutable.value.copy(importPlan = null)
+            return
+        }
+        val plan = if (origin.isBlank() || origin == ai.optString("sessionId")) readImport() else null
+        mutable.value = mutable.value.copy(importPlan = plan)
+    }
+    private fun finishImport(outcome: String, address: String = server) {
+        val origin = db.json("native.import.origin:$address")
+        val history = repo.history(address)
+        val session = history.getJSONArray("sessions").objects().find { it.optString("id") == origin.optString("sessionId") }
+        val message = session?.optJSONArray("messages")?.objects()?.find { it.optString("id") == origin.optString("messageId") }
+        if (message != null) {
+            message.put("content", message.optString("content") + "\n" + outcome)
+            repo.saveHistory(address, history)
+        }
+        val file = importFile(address)
+        db.delete("native.import:$address"); db.delete("native.import.origin:$address"); file?.delete()
+        if (address == server) publish { it.copy(importPlan = null) }
+    }
+    fun cancelImport() = operation { finishImport("Импорт отменён.") }
     fun reviewImport() = operation {
+        val address = server
+        val client = NativeApi(address, credentials.optString("serverToken"))
         val plan = mutable.value.importPlan ?: return@operation
-        val next = withContext(Dispatchers.IO) { api().request("/ai/import/review", plan) as JSONObject }; updateImport(next)
+        val next = withContext(Dispatchers.IO) { client.request("/ai/import/review", plan) as JSONObject }; updateImport(next, address)
     }
     fun applyImport() = operation {
+        val address = server
+        val client = NativeApi(address, credentials.optString("serverToken"))
         val plan = mutable.value.importPlan ?: return@operation
-        val result = withContext(Dispatchers.IO) { api().request("/ai/import/apply", plan) as JSONObject }
-        cancelImport(); notice("Создано: ${result.optInt("created")}, обновлено: ${result.optInt("updated")}, прикреплено: ${result.optInt("attached")}"); sync()
+        val result = withContext(Dispatchers.IO) { client.request("/ai/import/apply", plan) as JSONObject }
+        val outcome = "Создано: ${result.optInt("created")}, обновлено: ${result.optInt("updated")}, прикреплено: ${result.optInt("attached")}"
+        finishImport(outcome, address); notice(outcome); sync()
     }
     fun downloadArea() = operation {
         val address = server; val name = repo.draft(mapKey(server)).optString("areaName", "Моя область"); val b = JSONArray(bounds.toString())

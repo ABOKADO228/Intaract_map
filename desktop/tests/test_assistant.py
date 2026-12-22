@@ -24,8 +24,8 @@ class AssistantTest(unittest.TestCase):
     def setUp(self):
         self.api = Mock()
         self.api.ai_status.return_value = {"requires_user_key": True, "model": "", "provider": "https://api.openai.com/v1"}
-        self.point = {"id": "draft", "lat": 0, "lng": 30.34, "name": "A", "deep": "120"}
-        self.api.ai_chat.return_value = {"demo": True, "answer": "Проверьте предложение", "points": [self.point]}
+        self.point = {"id": "draft", "lat": 0, "lng": 30.34, "name": "A", "deep": "120", "fileNames": []}
+        self.api.ai_chat.return_value = {"demo": False, "answer": "Проверьте предложение", "points": [self.point]}
         self.api.import_points.return_value = [self.point]
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -33,6 +33,8 @@ class AssistantTest(unittest.TestCase):
         self.dialog = AssistantDialog(self.api, history_path=self.history_path)
         self.addCleanup(self.dialog.deleteLater)
         self.wait_finished()
+        self.dialog.api_key.setText("user-key")
+        self.dialog.model.setText("user-model")
 
     def wait_finished(self):
         timer = QElapsedTimer()
@@ -97,7 +99,7 @@ class AssistantTest(unittest.TestCase):
         self.wait_finished()
         self.assertIsNotNone(self.dialog.import_review.plan)
         self.assertTrue(self.dialog.import_review.apply.isEnabled())
-        self.assertIn("Точки изменились", self.dialog.answer.toPlainText())
+        self.assertIn("Точки изменились", self.dialog.status.text())
 
     def test_chat_file_picker_accepts_rar_and_sevenz(self):
         paths = [str(Path(self.temp.name) / "points.rar"), str(Path(self.temp.name) / "points.7z")]
@@ -109,16 +111,17 @@ class AssistantTest(unittest.TestCase):
         self.assertIn("*.7z", file_filter)
         self.api.ai_import_apply.assert_not_called()
 
-    def test_editing_request_invalidates_old_proposal(self):
+    def test_editing_request_keeps_the_original_proposal_bound_to_its_message(self):
         self.ask()
+        original = list(self.dialog.proposals)
         self.dialog.prompt.setPlainText("Other point")
-        self.assertEqual(self.dialog.proposals, [])
-        self.assertFalse(self.dialog.apply.isEnabled())
+        self.assertEqual(self.dialog.proposals, original)
+        self.assertTrue(self.dialog.apply.isEnabled())
 
     def test_api_error_allows_retry(self):
         self.api.ai_chat.side_effect = ApiError("API ИИ вернул HTTP 429")
         self.ask()
-        self.assertIn("429", self.dialog.answer.toPlainText())
+        self.assertIn("429", self.dialog.status.text())
         self.assertTrue(self.dialog.send.isEnabled())
         self.assertFalse(self.dialog.apply.isEnabled())
         self.api.ai_chat.side_effect = None
@@ -148,20 +151,58 @@ class AssistantTest(unittest.TestCase):
         self.ask()
         self.api.ai_chat.assert_called_once_with("A;0;30.34;120", "create", api_key="user-key", model="user-model", history=[])
         self.dialog.api_key.clear()
-        self.assertEqual(self.dialog.proposals, [])
+        previous_calls = self.api.ai_chat.call_count
         self.ask()
-        self.assertEqual(self.api.ai_chat.call_args.kwargs["api_key"], "")
+        self.assertEqual(self.api.ai_chat.call_count, previous_calls)
+        self.assertIn("API-ключ", self.dialog.status.text())
         self.dialog.api_key.setText("user-key")
         self.dialog.reject()
         self.assertEqual(self.dialog.api_key.text(), "")
 
     def test_model_required_when_user_enters_key(self):
+        self.dialog.model.clear()
         self.dialog.api_key.setText("user-key")
         self.dialog.prompt.setPlainText("Анализ")
         self.dialog.ask()
         self.api.ai_chat.assert_not_called()
-        self.assertIn("Укажите модель", self.dialog.answer.toPlainText())
+        self.assertIn("Укажите модель", self.dialog.status.text())
         self.assertEqual(self.dialog.tabs.currentIndex(), 2)
+
+    def test_failed_followup_preserves_transcript_and_retry_draft(self):
+        self.ask()
+        before = self.dialog.answer.toPlainText()
+        self.dialog.prompt.setPlainText("Уточните дебит")
+        self.api.ai_chat.side_effect = ApiError("ИИ временно недоступен")
+        self.dialog.ask()
+        self.wait_finished()
+        self.assertEqual(self.dialog.answer.toPlainText(), before)
+        self.assertEqual(self.dialog.prompt.toPlainText(), "Уточните дебит")
+        self.assertIn("недоступен", self.dialog.status.text())
+
+    def test_same_session_keeps_draft_and_earlier_proposal_applies_to_exact_message(self):
+        self.ask()
+        session_id = self.dialog.session_id
+        self.dialog.prompt.setPlainText("Черновик продолжения")
+        self.dialog.select_session()
+        self.assertEqual(self.dialog.prompt.toPlainText(), "Черновик продолжения")
+        self.api.ai_chat.return_value = {"answer": "Пояснение", "points": [], "demo": False}
+        self.dialog.ask()
+        self.wait_finished()
+        self.assertEqual(self.dialog.proposal_messages.currentData(), 1)
+        self.dialog.save_points()
+        self.wait_finished()
+        messages = self.dialog.history.get(session_id)["messages"]
+        self.assertTrue(messages[1]["applied"])
+        self.assertFalse(messages[3]["applied"])
+
+    def test_review_target_and_summary_stay_consistent(self):
+        plan = {"id": "batch", "rows": [{"source": "a.car", "point": self.point, "files": [], "issues": [], "matches": [self.point], "previous": [], "action": "update", "target": "draft"}], "files": {}, "file_versions": {}, "warnings": []}
+        self.dialog.import_review.show_plan(plan)
+        self.assertEqual(self.dialog.import_review.targets[0].currentData(), "draft")
+        self.api.ai_import_apply.return_value = {"created": 0, "updated": 1, "attached": 0, "skipped": 0, "points": [self.point]}
+        self.dialog.apply_import()
+        self.wait_finished()
+        self.assertEqual(self.dialog.answer.toPlainText().count("Обновлено: 1"), 1)
 
     def test_chat_starts_without_settings_and_examples_prepare_request(self):
         self.dialog.show()
@@ -173,7 +214,7 @@ class AssistantTest(unittest.TestCase):
         self.assertIn("сводку", self.dialog.prompt.toPlainText())
         self.dialog.use_example(True)
         self.assertEqual(self.dialog.mode.currentData(), "create")
-        self.assertIn("59.93;30.34", self.dialog.prompt.toPlainText())
+        self.assertIn("59.93", self.dialog.prompt.toPlainText())
         self.api.ai_chat.assert_not_called()
         self.dialog.tabs.setCurrentIndex(2)
         self.assertTrue(self.dialog.api_key.isVisible())
@@ -186,6 +227,8 @@ class AssistantTest(unittest.TestCase):
         self.dialog = AssistantDialog(self.api, history_path=self.history_path)
         self.addCleanup(self.dialog.deleteLater)
         self.wait_finished()
+        self.dialog.api_key.setText("user-key")
+        self.dialog.model.setText("user-model")
         self.dialog.sessions.setCurrentIndex(self.dialog.sessions.findData(first))
         self.assertIn("A;0;30.34;120", self.dialog.answer.toPlainText())
         self.assertTrue(self.dialog.apply.isEnabled())

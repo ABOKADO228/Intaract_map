@@ -4,7 +4,7 @@ import re
 import sys
 from pathlib import Path
 
-from PyQt5.QtCore import Qt, QUrl, QTimer
+from PyQt5.QtCore import Qt, QUrl, QTimer, QThread
 from PyQt5.QtWebChannel import QWebChannel
 from PyQt5.QtWebEngineWidgets import QWebEngineView
 from PyQt5.QtWidgets import (
@@ -26,13 +26,13 @@ from PyQt5.QtWidgets import (
     QSizePolicy,
     QVBoxLayout,
     QWidget,
+    QTabWidget,
 )
 
 from bridge import Bridge
 from api_client import ApiError
 from assistant_dialog import AssistantDialog
 from config import BASE_DIR, RESOURCES_DIR, CLIENT_SETTINGS, make_online_basemap
-from settings_dialog import SettingsDialog
 from dialog import DialogWindow
 from download_thread import DownloadThread
 from measurement_import import is_supported_measurement_file
@@ -40,6 +40,7 @@ from local_tiles import LocalTileManager as TileManager
 from sync_worker import SyncWorker
 from html_json import script_json
 from local_web_page import harden_view
+from accounts_ui import UsersTab, AccountTask
 
 
 def _first_existing(paths):
@@ -168,6 +169,10 @@ class MapApp(QMainWindow):
         self.point_dialog_was_saved = False
         self.point_dialog_open = False
         self.last_imported_point_ids = []
+        self.relogin = False
+        self.logout_worker = None
+        self.session_close_timer = QTimer(self)
+        self.session_close_timer.timeout.connect(self.finish_session_close)
 
         self.setup_ui()
         self.setup_web_channel()
@@ -194,6 +199,13 @@ class MapApp(QMainWindow):
         self.sync_worker.deleteLater()
         self.sync_worker = None
         api = self.data_manager.api
+        remote = getattr(api, "remote", api)
+        if getattr(remote, "auth_failed", False):
+            self.end_session()
+            return
+        if getattr(self, "users_tab", None) is not None:
+            allowed = (remote.identity or {}).get("role") == "admin"
+            self.tabs.setTabVisible(1, allowed)
         status = "На связи" if api.online else "Офлайн"
         self.sync_button.setText(f"{status} · Ждут отправки: {api.pending_count} · Конфликты: {len(api.conflicts())}")
         if not self.point_dialog_open:
@@ -228,7 +240,10 @@ class MapApp(QMainWindow):
             self.start_sync()
 
     def closeEvent(self, event):
-        if getattr(self, "sync_worker", None) is not None:
+        if self.logout_worker is not None or (getattr(self, "users_tab", None) is not None and self.users_tab.worker is not None):
+            self.statusBar().showMessage("Дождитесь завершения операции с учётной записью.")
+            event.ignore()
+        elif getattr(self, "sync_worker", None) is not None:
             self.closing_after_sync = True
             self.sync_timer.stop()
             self.sync_worker.requestInterruption()
@@ -264,6 +279,51 @@ class MapApp(QMainWindow):
 
         self.statusBar().showMessage("Карта подгружается при просмотре. Скачивание нужно только для работы без связи.")
         self.setup_toolbar(layout)
+        remote = getattr(self.data_manager.api, "remote", self.data_manager.api)
+        identity = getattr(remote, "identity", None)
+        if identity:
+            self.tabs = QTabWidget()
+            self.takeCentralWidget()
+            self.tabs.addTab(central_widget, "Карта")
+            self.users_tab = UsersTab(remote, self)
+            self.users_tab.session_ended.connect(self.end_session)
+            self.tabs.addTab(self.users_tab, "Пользователи")
+            self.tabs.setTabVisible(1, identity.get("role") == "admin")
+            self.tabs.currentChanged.connect(lambda index: self.users_tab.load_users() if index == 1 else None)
+            self.setCentralWidget(self.tabs)
+            logout = QPushButton("Выйти · " + identity["login"])
+            logout.clicked.connect(self.logout)
+            self.statusBar().addPermanentWidget(logout)
+
+    def logout(self):
+        if self.logout_worker is not None:
+            return
+        remote = getattr(self.data_manager.api, "remote", self.data_manager.api)
+        self.logout_worker = AccountTask(lambda: remote.request("POST", "/auth/logout"), self)
+        self.logout_worker.finished.connect(self.logout_finished)
+        self.logout_worker.start()
+
+    def logout_finished(self):
+        self.logout_worker.deleteLater()
+        self.logout_worker = None
+        self.end_session()
+
+    def end_session(self):
+        self.relogin = True
+        self.centralWidget().setEnabled(False)
+        self.sync_timer.stop()
+        for dialog in self.findChildren(QDialog):
+            dialog.setEnabled(False)
+        self.session_close_timer.start(250)
+        self.finish_session_close()
+
+    def finish_session_close(self):
+        if any(worker.isRunning() for worker in self.findChildren(QThread)):
+            return
+        for dialog in self.findChildren(QDialog):
+            dialog.reject()
+        self.session_close_timer.stop()
+        self.close()
 
     def center_window(self):
         frame_geometry = self.frameGeometry()
@@ -305,7 +365,7 @@ class MapApp(QMainWindow):
         self.btn_import_measurements = QPushButton("Импорт замеров")
         self.btn_import_measurements.clicked.connect(self.import_measurement_files_dialog)
         self.btn_import_measurements.setToolTip(
-            "Импорт файлов .gis, .las, .car как новых точек с вложениями."
+            "Разбор файлов .gis, .las, .car через ИИ с проверкой перед сохранением."
         )
         self.btn_show_last_import = QPushButton("Показать импорт")
         self.btn_show_last_import.clicked.connect(self.show_last_imported_points)
@@ -329,7 +389,7 @@ class MapApp(QMainWindow):
         self.btn_clear_browsing_cache = QPushButton("Очистить временный кэш")
         self.btn_clear_browsing_cache.setToolTip("Кэш просмотра — до 200 МБ, старые фрагменты удаляются автоматически. Скачанные области и точки сохранятся.")
         self.btn_clear_browsing_cache.clicked.connect(self.clear_browsing_cache)
-        self.btn_settings = QPushButton("Настройки карты")
+        self.btn_settings = QPushButton("Сменить подключение")
         self.btn_settings.clicked.connect(self.open_settings)
 
         point_buttons = [
@@ -423,9 +483,11 @@ QLabel {
         toolbar_layout.addLayout(map_tools_layout)
         layout.addWidget(toolbar)
 
-    def open_assistant(self):
+    def open_assistant(self, checked=False, *, attachments=None):
         dialog = AssistantDialog(self.data_manager.api, self, history_path=self.data_manager.data_path / "assistant_history.json")
         dialog.points_added.connect(self._accept_assistant_points)
+        if attachments:
+            dialog.set_attachments(attachments)
         dialog.exec_()
         dialog.deleteLater()
 
@@ -433,17 +495,7 @@ QLabel {
         if self.point_dialog_open or (self.download_thread and self.download_thread.isRunning()):
             QMessageBox.information(self, "Настройки карты", "Завершите редактирование точки или загрузку карты перед изменением настроек.")
             return
-        dialog = SettingsDialog(self.client_settings, self)
-        if dialog.exec_() == QDialog.Accepted:
-            changed_server = (dialog.settings["server_url"], dialog.settings["server_token"]) != (self.client_settings["server_url"], self.client_settings["server_token"])
-            self.client_settings = dialog.settings
-            self.online_basemap = make_online_basemap(dialog.settings["carto_key"])
-            self.tile_manager.api_key = dialog.settings["carto_key"]
-            self.load_map_html()
-            if changed_server:
-                QMessageBox.information(self, "Настройки сохранены", "Для подключения к выбранному серверу перезапустите приложение.")
-            else:
-                self.statusBar().showMessage("Настройки подключения сохранены.")
+        self.logout()
 
     def _accept_assistant_points(self, points):
         merged = {point["id"]: point for point in self.data_manager.current_data}
@@ -649,72 +701,9 @@ QLabel {
         if file_paths:
             self._import_measurement_files(file_paths)
 
-    def _import_measurement_files(
-        self,
-        file_paths,
-        fallback_coordinates=None,
-        accumulated_points=None,
-    ):
-        try:
-            result = self.data_manager.import_measurement_files(
-                file_paths,
-                fallback_coordinates=fallback_coordinates,
-            )
-        except Exception as exc:
-            QMessageBox.critical(
-                self,
-                "Импорт файлов замеров",
-                f"Не удалось импортировать файлы замеров:\n{exc}",
-            )
-            return
-
-        imported_points = list(accumulated_points or []) + result.get("points", [])
-        unresolved_files = result.get("unresolved_files", [])
-
-        if unresolved_files and fallback_coordinates is None:
-            center = self._current_map_center()
-            unresolved_names = "\n".join(Path(path).name for path in unresolved_files[:8])
-            if len(unresolved_files) > 8:
-                unresolved_names += f"\n...и еще {len(unresolved_files) - 8}"
-
-            answer = QMessageBox.question(
-                self,
-                "Координаты не найдены",
-                (
-                    "Для части файлов не удалось определить район или координаты:\n\n"
-                    f"{unresolved_names}\n\n"
-                    "Поместить эти точки в центр текущей карты?"
-                ),
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if answer == QMessageBox.Yes:
-                self._import_measurement_files(
-                    unresolved_files,
-                    fallback_coordinates=center,
-                    accumulated_points=imported_points,
-                )
-                return
-
-        self.points = self.data_manager.current_data
-        if imported_points:
-            self._add_imported_points_to_map(imported_points)
-
-        invalid_files = result.get("invalid_files", [])
-        message = (
-            f"Обработано файлов: {result.get('total', 0)}\n"
-            f"Создано точек: {len(imported_points)}\n"
-            f"Прикреплено файлов: {len(imported_points)}"
-        )
-        if unresolved_files:
-            message += f"\nБез координат: {len(unresolved_files)}"
-        if invalid_files:
-            message += f"\nОшибок чтения: {len(invalid_files)}"
-
-        QMessageBox.information(self, "Импорт файлов замеров", message)
-        self.statusBar().showMessage(
-            f"Импорт замеров: создано {len(imported_points)} точек"
-        )
+    def _import_measurement_files(self, file_paths):
+        # The assistant presents an AI proposal and requires explicit confirmation.
+        self.open_assistant(attachments=list(file_paths))
 
     def _add_imported_points_to_map(self, imported_points):
         points_json = json.dumps(imported_points, ensure_ascii=False)

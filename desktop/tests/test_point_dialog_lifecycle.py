@@ -80,20 +80,24 @@ class PointDialogLifecycleTest(unittest.TestCase):
         self.assertFalse(self.window.point_mode)
         self.assertEqual(self.window.data_manager.current_data, [])
 
-    def test_map_key_changes_immediately_without_switching_server_or_changing_points(self):
+    def test_connection_change_returns_to_login_without_changing_points(self):
         self.window.point_dialog_open = False
         api = self.window.data_manager.api
         before = list(self.window.data_manager.current_data)
-        values = {**self.window.client_settings, "carto_key": "new-map-key"}
-        dialog = Mock()
-        dialog.exec_.return_value = 1
-        dialog.settings = values
-        with patch("map_app.SettingsDialog", return_value=dialog):
+        with patch.object(self.window, "logout") as logout:
             self.window.open_settings()
+        logout.assert_called_once()
         self.assertIs(self.window.data_manager.api, api)
         self.assertEqual(self.window.data_manager.current_data, before)
-        self.assertEqual(self.window.tile_manager.api_key, "new-map-key")
-        self.assertIn("key=new-map-key", self.window.online_basemap["url"])
+
+    def test_account_tabs_show_users_for_admin_and_password_change_only_for_internal(self):
+        manager = self.window.data_manager
+        for role, internal in [("worker", False), ("admin", False), ("admin", True)]:
+            manager.api.identity = {"id": "fixture", "login": "fixture", "role": role, "internal": internal}
+            window = MapApp(manager)
+            self.assertEqual(window.tabs.isTabVisible(1), role == "admin")
+            self.assertEqual(hasattr(window.users_tab, "current"), internal)
+            window.close()
 
     def test_export_dialog_selects_legacy_archive(self):
         manager = self.window.data_manager

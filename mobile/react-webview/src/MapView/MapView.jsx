@@ -2,8 +2,7 @@ import { useEffect, useEffectEvent, useMemo, useReducer, useRef, useState } from
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import Assistant from '../Assistant/Assistant';
-import MapSettings from '../MapSettings';
-import { basemapOptions, normalizeServerUrl, readMapSettings, saveMapSettings } from '../map_preferences';
+import { basemapOptions, normalizeServerUrl } from '../map_preferences';
 import { createApi } from '../api';
 import { OfflinePoints } from '../offline_points';
 import { readAreas, saveArea, deleteArea, readTile } from '../offline_maps';
@@ -13,14 +12,9 @@ import { mapDraftKey, pointDraftNeedsConfirmation } from '../form_drafts';
 import { useFormDraft } from '../useFormDraft';
 import './offline.css';
 
-export default function MapView() {
+export default function MapView({ authenticatedSettings, onReconnect }) {
     const mapElRef = useRef(null), mapRef = useRef(null), pointLayer = useRef(null);
-    const [initialSettings] = useState(() => {
-        const defaultUrl = import.meta.env.VITE_MAP_API_URL || (location.protocol === 'file:' ? 'http://10.0.2.2:8080' : 'http://127.0.0.1:8080');
-        try { return { values: readMapSettings(localStorage, defaultUrl), error: '' }; }
-        catch { return { values: { serverUrl: defaultUrl, serverToken: '', rememberKeys: false }, error: 'Сохранённые настройки не прочитаны. Сохраните их заново.' }; }
-    });
-    const [settings, setSettings] = useState(initialSettings.values);
+    const settings = authenticatedSettings;
     const [mapDraft, updateMapDraft, draftError] = useFormDraft(mapDraftKey(settings.serverUrl), {
         point: null, base: null, editorOpen: false, areaName: 'Моя область',
     });
@@ -34,13 +28,13 @@ export default function MapView() {
         else updateMapDraft({ point, base, editorOpen: true });
     }
     const editPointFromMap = useEffectEvent((point, base) => openPoint(point, base));
-    const [settingsOpen, setSettingsOpen] = useState(false), [offlineOpen, setOfflineOpen] = useState(false);
+    const [offlineOpen, setOfflineOpen] = useState(false);
     const [menuOpen, setMenuOpen] = useState(false), [assistantOpen, setAssistantOpen] = useState(false);
     const [assistantBusy, setAssistantBusy] = useState(false), [downloading, setDownloading] = useState(false);
     const [areas, setAreas] = useState([]);
     const [saving, setSaving] = useState(false);
     const [cacheInfo, setCacheInfo] = useState('');
-    const [message, setMessage] = useState(initialSettings.error);
+    const [message, setMessage] = useState('');
     const [, refresh] = useReducer(v => v + 1, 0);
     const store = useMemo(() => new OfflinePoints(localStorage, settings.serverUrl), [settings.serverUrl]);
     const remote = useMemo(() => settings.serverToken.trim() ? createApi(normalizeServerUrl(settings.serverUrl), settings.serverToken) : null, [settings.serverUrl, settings.serverToken]);
@@ -130,18 +124,10 @@ export default function MapView() {
         void store.sync(remote);
     }
     async function connectServer() {
-        if (!remote) { setSettingsOpen(true); throw new Error('Укажите адрес и пароль сервера.'); }
+        if (!remote) { onReconnect(); throw new Error('Укажите адрес и пароль сервера.'); }
         await store.sync(remote);
         if (!store.online) throw new Error(store.error);
         return remote('/ai/status');
-    }
-    async function applySettings(values) {
-        createApi(values.serverUrl, values.serverToken);
-        // Applying local settings must not depend on network availability.
-        saveMapSettings(localStorage, values);
-        if (values.serverUrl !== settings.serverUrl) setAssistantOpen(false);
-        setSettings(values);
-        setMessage('Настройки сохранены. Подключение проверяется автоматически.');
     }
     const api = async (path, body) => {
         if (path === '/points/import') { const added = await store.import(body); syncNow(); return { points: added }; }
@@ -156,7 +142,7 @@ export default function MapView() {
         return result;
     };
     async function download() {
-        if (!remote) { setOfflineOpen(false); setSettingsOpen(true); return; }
+        if (!remote) { setOfflineOpen(false); onReconnect(); return; }
         setDownloading(true);
         try {
             try { await navigator.storage?.persist?.(); } catch { /* Optional on Android/file origins. */ }
@@ -168,7 +154,7 @@ export default function MapView() {
         finally { setDownloading(false); }
     }
     const status = `${!store.loaded ? 'Открываем локальные данные' : store.online ? 'На связи' : 'Офлайн'} · Точек: ${points.length} · ${store.pending().length ? `Ждут отправки: ${store.pending().length}` : 'Изменения сохранены'}`;
-    return <div style={{ height: '100dvh', position: 'relative' }}>
+    return <div style={{ height: '100%', position: 'relative' }}>
         <div ref={mapElRef} style={{ height: '100%' }} />
         {!assistantOpen && <>
             <div className="map-brand"><span className="map-brand-symbol" aria-hidden="true">⌖</span><div><strong>Intaract Map</strong><small>{store.online ? 'На связи' : 'Офлайн'} · Точек: {points.length}</small></div></div>
@@ -181,19 +167,18 @@ export default function MapView() {
         <Assistant key={settings.serverUrl} serverUrl={settings.serverUrl} api={api} online={store.online} onConnect={connectServer} onImported={added => {
             setMessage(`На устройстве сохранено точек: ${added.length}. Изменения отправятся при подключении.`);
             if (added.length) mapRef.current.fitBounds(L.latLngBounds(added.map(p => [p.lat, p.lng])), { maxZoom: 14 });
-        }} onRequestMapSettings={() => { if (!assistantBusy) setSettingsOpen(true); }} onBusyChange={setAssistantBusy} onOpenChange={setAssistantOpen} />
+        }} onRequestMapSettings={() => { if (!assistantBusy) onReconnect(); }} onBusyChange={setAssistantBusy} onOpenChange={setAssistantOpen} />
         {menuOpen && <div className="map-settings-backdrop" onClick={event => { if (event.target === event.currentTarget) setMenuOpen(false); }}>
             <section className="map-settings-panel map-menu" role="dialog" aria-modal="true" aria-label="Меню карты">
                 <header><h2>Меню</h2><button aria-label="Закрыть меню" onClick={() => setMenuOpen(false)}>×</button></header>
                 <p className="menu-status">{status}</p>
-                <button disabled={assistantBusy} onClick={() => { setMenuOpen(false); setSettingsOpen(true); }}><span>Подключение</span><span aria-hidden="true">›</span></button>
+                <button disabled={assistantBusy} onClick={() => { setMenuOpen(false); onReconnect(); }}><span>Подключение</span><span aria-hidden="true">›</span></button>
                 <button onClick={() => { setMenuOpen(false); setOfflineOpen(true); }}><span>Карты и синхронизация{store.conflicts().length ? ` · Конфликты: ${store.conflicts().length}` : ''}</span><span aria-hidden="true">›</span></button>
                 {mapDraft.point && <button disabled={!store.loaded} onClick={() => {
                     const c = mapRef.current.getCenter(); openPoint({ lat: c.lat, lng: c.lng, name: '', deep: '', comments: '' }); setMenuOpen(false);
                 }}><span>Новая точка</span><span aria-hidden="true">＋</span></button>}
             </section>
         </div>}
-        <MapSettings open={settingsOpen} settings={settings} onSave={applySettings} onClose={() => setSettingsOpen(false)} />
         {editing && <div className="map-settings-backdrop"><section className="map-settings-panel" role="dialog" aria-modal="true" aria-label="Точка на карте">
             <header><h2>{editing.id ? 'Изменить точку' : 'Новая точка'}</h2><button disabled={saving} aria-label="Закрыть точку" onClick={() => updateMapDraft({ editorOpen: false })}>×</button></header>
             <form onSubmit={async event => { event.preventDefault(); setSaving(true); try { await store.save(editing, editing.id ? mapDraft.base : null); setEditing(null); setMessage('Точка сохранена на устройстве.'); syncNow(); } catch (e) { setMessage(e.message); } finally { setSaving(false); } }}><fieldset disabled={saving}>
@@ -216,7 +201,7 @@ export default function MapView() {
             <header><h2>Карты и синхронизация</h2><button disabled={downloading} aria-label="Закрыть офлайн" onClick={() => setOfflineOpen(false)}>×</button></header>
             <details className="map-section" open={store.conflicts().length > 0 || undefined}><summary>Синхронизация{store.pending().length ? ` · ${store.pending().length}` : ''}</summary>
             <p>{status}</p>
-            {store.error && <p role="status">{store.error}</p>}<button disabled={Boolean(store.running)} onClick={() => { if (!remote) { setOfflineOpen(false); setSettingsOpen(true); } else syncNow(); }}>{store.running ? 'Синхронизация…' : 'Синхронизировать сейчас'}</button>
+            {store.error && <p role="status">{store.error}</p>}<button disabled={Boolean(store.running)} onClick={() => { if (!remote) { setOfflineOpen(false); onReconnect(); } else syncNow(); }}>{store.running ? 'Синхронизация…' : 'Синхронизировать сейчас'}</button>
             {store.conflicts().map(c => <article className="offline-card" key={c.point_id}><h3>Точку изменили на другом устройстве</h3><p>На устройстве: {describe(c.point)}</p><p>На сервере: {describe(c.conflict)}</p><details><summary>Сравнить все поля</summary><pre>{JSON.stringify({ 'На устройстве': c.point, 'На сервере': c.conflict }, null, 2)}</pre></details><button onClick={async () => { try { await store.resolve(c.point_id, true); syncNow(); } catch (e) { setMessage(e.message); } }}>Оставить мою версию</button><button onClick={async () => { try { await store.resolve(c.point_id, false); } catch (e) { setMessage(e.message); } }}>Принять с сервера</button></article>)}
             </details>
             <details className="map-section" open><summary>Карты без интернета</summary><p>Скачайте нужный участок перед поездкой без связи. При интернете карта подгружается сама.</p>

@@ -2,6 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { SETTINGS_KEY, normalizeServerUrl, readMapSettings, saveMapSettings, basemapOptions } from '../src/map_preferences.js';
 
+test('only remembered sessions retain the identity for offline resume, never the login password', () => {
+    const data = new Map();
+    const storage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) };
+    const user = { id: 'u', login: 'employee', role: 'worker', internal: false };
+    const settings = { serverUrl: 'https://map.example', serverToken: 'session.saved', rememberKeys: true, user, password: 'never persist' };
+    saveMapSettings(storage, settings);
+    assert.deepEqual(readMapSettings(storage).user, user);
+    assert.ok(!data.get(SETTINGS_KEY).includes('never persist'));
+    saveMapSettings(storage, { ...settings, rememberKeys: false });
+    assert.equal(readMapSettings(storage).serverToken, '');
+    assert.equal(readMapSettings(storage).user, undefined);
+});
+
 test('address survives reload; keys are saved only with opt-in and removed when unchecked', () => {
     const data = new Map();
     const storage = { getItem: key => data.get(key), setItem: (key, value) => data.set(key, value) };

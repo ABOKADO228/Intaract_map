@@ -1,0 +1,11 @@
+.auth-screen { min-height:100dvh; display:grid; place-items:center; background:#edf4f0; padding:24px; box-sizing:border-box; font:14px 'Segoe UI',sans-serif; }
+.account-app { height:100dvh; display:flex; flex-direction:column; }
+.account-nav { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 12px; background:#fff; border-bottom:1px solid #dce7dc; font:13px 'Segoe UI',sans-serif; }
+.account-nav span { margin-left:auto; overflow-wrap:anywhere; }
+.account-nav button { border:0; border-radius:8px; padding:10px 12px; color:#365445; background:#edf4f0; cursor:pointer; }
+.account-nav button[aria-current] { color:white; background:#247663; }
+.account-content { flex:1; min-height:0; }
+.users-screen { margin:20px auto; width:min(760px,calc(100% - 24px)); max-height:none; overflow:auto; }
+.account-row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin:12px 0; padding:12px 0; border-bottom:1px solid #dce7dc; }
+.account-row strong { flex:1; overflow-wrap:anywhere; }
+.map-settings-panel select { max-width:100%; padding:10px; border:1px solid #dce7dc; border-radius:8px; font:inherit; color:inherit; background:white; }

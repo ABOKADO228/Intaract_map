@@ -20,6 +20,18 @@ function Icon({ name }) {
     return <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
+function Proposal({ points, busy, onApply, onDismiss }) {
+    return <div className="proposal-card">
+        <div className="proposal-heading"><div><h3>Точки готовы к добавлению · {points.length}</h3><p>Проверьте данные перед сохранением</p></div></div>
+        <div className="proposal-list">{points.map((point, index) => <article key={point.id || index}>
+            <strong>{point.name || 'Без названия'}</strong><span>{point.lat}, {point.lng}</span>
+            {point.deep && <small>Глубина: {point.deep}</small>}{point.filters && <small>Фильтры: {point.filters}</small>}{point.debit && <small>Дебит: {point.debit}</small>}{point.comments && <small>{point.comments}</small>}
+        </article>)}</div>
+        <button className="primary-button full-width" disabled={busy} onClick={onApply}>Добавить на карту</button>
+        <button className="text-button full-width" disabled={busy} onClick={onDismiss}>Не добавлять</button>
+    </div>;
+}
+
 export default function Assistant({ api, serverUrl, online = true, onConnect, onImported, onRequestMapSettings, onBusyChange, onOpenChange }) {
     const [open, setOpen] = useState(false);
     const [view, setView] = useState('chat');
@@ -38,24 +50,55 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
     const [busy, setBusy] = useState(false);
     const [attachments, setAttachments] = useState([]);
     const [importPlan, setImportPlan] = useState(null);
+    const shell = useRef(null);
     const transcript = useRef(null);
+    const stickToBottom = useRef(true);
+    const scrollPosition = useRef(0);
+    const previousSession = useRef(null);
+    const connected = useRef(false);
+    const running = useRef(false);
     const [initialHistory] = useState(() => {
-        try { return { sessions: readHistory(localStorage), error: '' }; }
+        try { return { sessions: readHistory(localStorage, serverUrl), error: '' }; }
         catch (error) { return { sessions: [], error: error.message }; }
     });
     const [sessions, setSessions] = useState(initialHistory.sessions);
-    const [proposals, setProposals] = useState(() => {
-        const last = initialHistory.sessions.find(s => s.id === draft.sessionId)?.messages.at(-1);
-        return last?.role === 'assistant' && !last.applied && !last.dismissed ? last.points || [] : [];
-    });
+    // Only replies whose history write failed live here; saved proposals stay beside their messages.
+    const [proposals, setProposals] = useState([]);
     const [historyError, setHistoryError] = useState(initialHistory.error);
     const sessionId = sessions.some(s => s.id === draft.sessionId) ? draft.sessionId : null;
     const session = sessions.find(s => s.id === sessionId);
     useEffect(() => {
-        transcript.current?.scrollTo({ top: transcript.current.scrollHeight, behavior: 'smooth' });
-    }, [session, answer, busy, view]);
+        const element = transcript.current;
+        if (!open || view !== 'chat' || !element) return;
+        const changedSession = previousSession.current !== sessionId;
+        previousSession.current = sessionId;
+        if (changedSession || stickToBottom.current) {
+            element.scrollTo({ top: element.scrollHeight, behavior: 'auto' });
+            stickToBottom.current = true;
+        } else element.scrollTop = scrollPosition.current;
+    }, [session, sessionId, answer, busy, view, open, proposals]);
+    useEffect(() => {
+        const viewport = window.visualViewport;
+        function resize() {
+            const height = viewport?.height || window.innerHeight;
+            shell.current?.style.setProperty('--assistant-viewport-height', `${height}px`);
+            shell.current?.style.setProperty('--assistant-viewport-top', `${viewport?.offsetTop || 0}px`);
+            if (shell.current) shell.current.dataset.compact = String(height < 500);
+        }
+        resize();
+        viewport?.addEventListener('resize', resize);
+        viewport?.addEventListener('scroll', resize);
+        window.addEventListener('resize', resize);
+        return () => {
+            viewport?.removeEventListener('resize', resize);
+            viewport?.removeEventListener('scroll', resize);
+            window.removeEventListener('resize', resize);
+        };
+    }, []);
 
     function selectSession(id) {
+        if (id === sessionId) { setView('chat'); return; }
+        if ((prompt.trim() || attachments.length || importPlan || proposals.length) && !window.confirm('Перейти в другой диалог? Незавершённый запрос, выбранные файлы и правки импорта будут сброшены.')) return;
         setAttachments([]); setImportPlan(null);
         setSessionId(id);
         setPrompt('');
@@ -63,11 +106,12 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
         setView('chat');
         const last = sessions.find(s => s.id === id)?.messages.at(-1);
         if (last?.mode) setMode(last.mode);
-        setProposals(last?.role === 'assistant' && !last.applied && !last.dismissed ? last.points || [] : []);
+        setProposals([]);
+        stickToBottom.current = true;
     }
     function persist(next) {
         if (historyError) throw new Error(historyError);
-        writeHistory(localStorage, next);
+        writeHistory(localStorage, next, serverUrl);
         setSessions(next);
     }
     function deleteSession(id) {
@@ -80,7 +124,7 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
     function deleteAllHistory() {
         if (!window.confirm('Удалить все диалоги на этом устройстве? Точки на карте останутся.')) return;
         try {
-            clearHistory(localStorage);
+            clearHistory(localStorage, serverUrl);
             setSessions([]);
             setHistoryError('');
             setSessionId(null);
@@ -91,60 +135,72 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
         } catch (error) { setAnswer(error.message); }
     }
     async function run(operation) {
+        if (running.current) return;
+        running.current = true;
         setBusy(true);
         onBusyChange?.(true);
         try { await operation(); }
         catch (error) { setAnswer(error.message); }
-        finally { setBusy(false); onBusyChange?.(false); }
+        finally { running.current = false; setBusy(false); onBusyChange?.(false); }
     }
     function connect() {
         return run(async () => {
             const settings = await onConnect();
             setModel(current => current || settings.model || '');
             setProvider(settings.provider);
-            setAnswer('');
-            setView('chat');
+            connected.current = true;
         });
     }
     function toggle() {
         setOpen(!open);
         onOpenChange?.(!open);
-        if (!open && online && !busy) connect();
+        if (!open && online && !busy && !connected.current) connect();
+    }
+    function readyForAi() {
+        if (!apiKey.trim() || !model.trim()) {
+            setAnswer(!apiKey.trim() ? 'Добавьте API-ключ в настройках помощника.' : 'Укажите модель в настройках помощника.');
+            setView('settings');
+            return false;
+        }
+        return true;
     }
     function ask(event) {
         event.preventDefault();
         if (!api || !online || busy || (!prompt.trim() && !attachments.length)) return;
-        if (attachments.length) { previewFiles(); return; }
-        if (historyError) { setAnswer(historyError); return; }
-        if (apiKey.trim() && !model.trim()) { setAnswer('Укажите модель в настройках.'); setView('settings'); return; }
-        setProposals([]);
+        if (!readyForAi()) return;
+        if (historyError) return;
+        if (proposals.length) { setAnswer('Сначала сохраните или отклоните точки из предыдущего ответа.'); return; }
+        if (attachments.length) {
+            if (importPlan) { setAnswer('Завершите или отмените текущий импорт перед новым запросом.'); return; }
+            previewFiles(); return;
+        }
         setAnswer('');
+        stickToBottom.current = true;
         run(async () => {
             const text = prompt.trim();
-            const data = await api('/ai/chat', { mode, prompt: text, history: contextMessages(session), ...(apiKey.trim() ? { api_key: apiKey.trim(), model: model.trim() } : {}) });
+            const data = await api('/ai/chat', { mode, prompt: text, history: contextMessages(session), api_key: apiKey.trim(), model: model.trim() });
             const next = appendExchange(sessions, sessionId, text, mode, data);
             try {
                 persist(next.sessions);
                 setSessionId(next.sessionId);
                 setPrompt('');
-            } catch (error) { setAnswer(`${data.answer}\n\n${error.message}`); }
-            setProposals(data.points);
+            } catch (error) { setAnswer(`${data.answer}\n\n${error.message}`); setProposals(data.points || []); }
         });
     }
     function previewFiles(repeat = false) {
-        if (apiKey.trim() && !model.trim()) { setAnswer('Укажите модель в настройках.'); setView('settings'); return; }
-        if (historyError) { setAnswer(historyError); return; }
+        if (!repeat && !readyForAi()) return;
+        if (historyError) return;
         run(async () => {
             const input = repeat ? null : {
                 files: await encodeFiles(attachments), prompt: prompt.trim(),
-                ...(apiKey.trim() ? { api_key: apiKey.trim(), model: model.trim() } : {}),
+                api_key: apiKey.trim(), model: model.trim(),
             };
             const plan = await api(repeat ? '/ai/import/review' : '/ai/import/preview', repeat ? importPlan : input);
             setImportPlan(plan); setProposals([]);
-            setAnswer('Файлы разобраны. Выберите действия для дублей и замечаний, затем подтвердите импорт.');
+            setAnswer('');
             if (!repeat) {
                 const next = appendExchange(sessions, sessionId, `Импорт файлов: ${attachments.map(f => f.name).join(', ')}${input.prompt ? `\n${input.prompt}` : ''}`, 'create', {
-                    answer: `Разобрано точек: ${plan.rows.length}. Решения и содержимое файлов доступны до закрытия диалога; для продолжения позже выберите файлы заново.`, points: [], demo: !apiKey.trim(),
+                    answer: `Разобрано точек: ${plan.rows.length}. Проверьте данные перед импортом. После перезагрузки страницы выберите файлы заново.`, points: [], demo: false,
                 });
                 try { persist(next.sessions); setSessionId(next.sessionId); }
                 catch (error) { setAnswer(`Файлы разобраны. ${error.message}`); }
@@ -159,34 +215,41 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
             setImportPlan(null); setAttachments([]); setPrompt('');
             onImported(result.points);
             const summary = importSummary(result);
-            setAnswer(summary);
+            setAnswer('');
             try {
+                if (!sessionId) { setAnswer(summary); return; }
                 persist(sessions.map(s => s.id !== sessionId ? s : { ...s, messages: [...s.messages, { role: 'assistant', content: summary, points: [], applied: true, mode: 'create' }] }));
             } catch (error) { setAnswer(`${summary} ${error.message}`); }
         });
     }
-    function apply() {
+    function apply(points, messageIndex = null) {
         run(async () => {
-            const result = await api('/points/import', proposals);
+            const result = await api('/points/import', points);
             onImported(result.points);
-            setProposals([]);
-            setAnswer(`На устройстве сохранено точек: ${result.points.length}. Изменения отправятся при подключении.`);
-            try { persist(markApplied(sessions, sessionId, result.points.length)); }
+            if (messageIndex === null) setProposals([]);
+            setAnswer(messageIndex === null ? `На устройстве сохранено точек: ${result.points.length}. Изменения отправятся при подключении.` : '');
+            try { if (messageIndex !== null) persist(markApplied(sessions, sessionId, result.points.length, messageIndex)); }
             catch (error) { setAnswer(`Точки сохранены на устройстве. ${error.message}`); }
         });
     }
-    function example(nextMode) {
-        setMode(nextMode);
-        setProposals([]);
-        setPrompt(nextMode === 'analyze' ? 'Сделай сводку по скважинам и укажи, каких данных не хватает.' : apiKey.trim() ? 'Добавь скважину «Новая» в точке 59.93, 30.34, глубина 120 м.' : 'Скважина 1;59.93;30.34;120');
+    function dismiss(messageIndex = null) {
+        try {
+            if (messageIndex !== null) persist(dismissProposal(sessions, sessionId, messageIndex));
+            else setProposals([]);
+        } catch (error) { setAnswer(error.message); }
     }
-    const badge = busy ? 'Обработка' : !online ? 'Офлайн · история доступна' : !api ? 'Нет подключения' : apiKey.trim() ? 'ИИ включён' : 'Деморежим';
-    return <div className="assistant-shell">
+    function example(nextMode) {
+        if (prompt.trim() && !window.confirm('Заменить текущий запрос примером?')) return;
+        setMode(nextMode);
+        setPrompt(nextMode === 'analyze' ? 'Сделай сводку по скважинам и укажи, каких данных не хватает.' : 'Добавь скважину «Новая» в точке 59.93, 30.34, глубина 120 м.');
+    }
+    const badge = busy ? 'Обработка' : !online ? 'Офлайн · история доступна' : apiKey.trim() && model.trim() ? 'ИИ готов' : 'Нужны ключ и модель';
+    return <div ref={shell} className={`assistant-shell${open ? ' is-open' : ''}`}>
         {!open && <button className="assistant-launch" onClick={toggle} aria-label="Открыть помощника" aria-expanded="false"><Icon name="spark" /><span>Помощник</span></button>}
         <section className="assistant-panel" hidden={!open} aria-label="ИИ-помощник карты">
             <header className="assistant-header">
                 <div className="assistant-avatar"><Icon name="spark" /></div>
-                <div className="assistant-heading"><h2>Помощник карты</h2><span className={`assistant-badge ${api ? 'connected' : ''}`}>{badge}</span></div>
+                <div className="assistant-heading"><h2>Помощник карты</h2><span className={`assistant-badge ${online && apiKey.trim() && model.trim() ? 'connected' : ''}`}>{badge}</span></div>
                 <button className="icon-button" title="Новый диалог" aria-label="Новый диалог" disabled={busy} onClick={() => selectSession(null)}><Icon name="plus" /></button>
                 <button className="icon-button" aria-label="Закрыть помощника" onClick={toggle}><Icon name="close" /></button>
             </header>
@@ -195,50 +258,49 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
                     <button key={id} className={view === id ? 'active' : ''} aria-current={view === id ? 'page' : undefined} onClick={() => setView(id)}><Icon name={icon} />{label}</button>)}
             </nav>
             {view === 'chat' && <>
-                <div className="assistant-conversation" ref={transcript} aria-label="Переписка сессии" aria-live="polite">
+                <div className="assistant-conversation" ref={transcript} aria-label="Переписка сессии" aria-live="polite" onScroll={event => {
+                    const element = event.currentTarget;
+                    scrollPosition.current = element.scrollTop;
+                    stickToBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
+                }}>
                     {!session && <div className="assistant-welcome">
-                        <div className="welcome-symbol"><Icon name="spark" /></div>
-                        <span className="eyebrow">ВАША КАРТА. ВАШИ ДАННЫЕ.</span>
                         <h3>С чего начнём?</h3>
                         <p>Помогу разобраться в скважинах<br />и добавить новые точки на карту.</p>
                         <div className="assistant-examples">
                             <button onClick={() => example('analyze')} disabled={busy}><span className="example-icon">↗</span><span><strong>Разобраться в данных</strong><small>Сводка и недостающие сведения</small></span><span>→</span></button>
                             <button onClick={() => example('create')} disabled={busy}><span className="example-icon">＋</span><span><strong>Добавить точки</strong><small>По описанию и координатам</small></span><span>→</span></button>
                         </div>
-                        {!apiKey.trim() && <p className="demo-hint">Сейчас доступна демоверсия. Для свободного общения добавьте API-ключ в <button onClick={() => setView('settings')}>настройках</button>.</p>}
+                        {(!apiKey.trim() || !model.trim()) && <button className="text-button full-width" onClick={() => setView('settings')}>Настроить ИИ</button>}
                     </div>}
                     {session?.messages.map((message, index) => <div key={index} className={`assistant-message assistant-message-${message.role}`}>
                         <span className="message-author">{message.role === 'user' ? 'Вы' : 'Помощник'}</span><p>{message.content}</p>
+                        {message.role === 'assistant' && message.points?.length > 0 && !message.applied && !message.dismissed && <Proposal points={message.points} busy={busy} onApply={() => apply(message.points, index)} onDismiss={() => dismiss(index)} />}
                     </div>)}
                     {busy && <div className="assistant-thinking"><span /><span /><span /><span className="thinking-label">Секунду, обрабатываю…</span></div>}
                     {answer && <p className="assistant-notice" role="status">{answer}</p>}
                     {historyError && <p className="assistant-notice" role="alert">{historyError}</p>}
                     {draftError && <p className="assistant-notice" role="alert">{draftError}</p>}
                     {importPlan && <ImportReview plan={importPlan} onChange={setImportPlan} busy={busy} onApply={applyFiles} onRefresh={() => previewFiles(true)} onCancel={() => { setImportPlan(null); setAttachments([]); setAnswer('Импорт отменён.'); }} />}
-                    {proposals.length > 0 && <div className="proposal-card">
-                        <div className="proposal-heading"><span className="proposal-check">✓</span><div><h3>Точки готовы к добавлению</h3><p>Проверьте данные перед сохранением</p></div></div>
-                        <div className="proposal-list">{proposals.map(p => <article key={p.id}>
-                            <strong>{p.name || 'Без названия'}</strong><span>{p.lat}, {p.lng}</span>
-                            {p.deep && <small>Глубина: {p.deep}</small>}{p.filters && <small>Фильтры: {p.filters}</small>}{p.debit && <small>Дебит: {p.debit}</small>}{p.comments && <small>{p.comments}</small>}
-                        </article>)}</div>
-                        <button className="primary-button full-width" disabled={busy || !api} onClick={apply}>Добавить на карту · {proposals.length}</button>
-                        <button className="text-button full-width" disabled={busy} onClick={() => {
-                            try { persist(dismissProposal(sessions, sessionId)); setProposals([]); }
-                            catch (error) { setAnswer(error.message); }
-                        }}>Не добавлять</button>
-                    </div>}
+                    {proposals.length > 0 && <Proposal points={proposals} busy={busy} onApply={() => apply(proposals)} onDismiss={() => dismiss()} />}
                 </div>
                 <form className="assistant-composer" onSubmit={ask}>
                     <details className="composer-attachments"><summary>Прикрепить файлы{attachments.length ? ` · ${attachments.length}` : ''}</summary>
-                    <label className="import-picker"><input aria-label="Файлы для создания точек" type="file" multiple accept=".car,.gis,.las,.gddf,.zip,.rar,.7z" disabled={busy || !api || !online} onChange={e => { setAttachments(Array.from(e.target.files)); setImportPlan(null); setProposals([]); e.target.value = ''; }} /></label>
-                    <p className="composer-caption">До 100 точек / 24 MiB. С ключом ИИ текст выбранных замеров передаётся провайдеру.</p></details>
-                    {attachments.length > 0 && <p className="composer-caption">{attachments.map(f => f.name).join(', ')} <button type="button" disabled={busy} onClick={() => { setAttachments([]); setImportPlan(null); }}>Убрать файлы</button></p>}
+                    <label className="import-picker"><input aria-label="Файлы для создания точек" type="file" multiple accept=".car,.gis,.las,.gddf,.zip,.rar,.7z" disabled={busy || !api || !online} onChange={e => {
+                        const files = Array.from(e.target.files); e.target.value = '';
+                        if (!files.length || (importPlan && !window.confirm('Заменить файлы? Правки текущего импорта будут сброшены.'))) return;
+                        setAttachments(files); setImportPlan(null);
+                    }} /></label>
+                    <p className="composer-caption">До 100 файлов / 24 MiB. Текст замеров передаётся ИИ-провайдеру.</p></details>
+                    {attachments.length > 0 && <div className="composer-selected-files"><span>{attachments.map(f => f.name).join(', ')}</span><button type="button" disabled={busy} onClick={() => {
+                        if (importPlan && !window.confirm('Убрать файлы и сбросить правки импорта?')) return;
+                        setAttachments([]); setImportPlan(null);
+                    }}>Убрать файлы</button></div>}
                     <div className="mode-switch" aria-label="Задача помощника">
-                        <button type="button" className={mode === 'analyze' ? 'selected' : ''} disabled={busy} onClick={() => { setMode('analyze'); setProposals([]); }}>Анализ данных</button>
-                        <button type="button" className={mode === 'create' ? 'selected' : ''} disabled={busy} onClick={() => { setMode('create'); setProposals([]); }}>Добавить точки</button>
+                        <button type="button" className={mode === 'analyze' ? 'selected' : ''} disabled={busy} onClick={() => setMode('analyze')}>Анализ данных</button>
+                        <button type="button" className={mode === 'create' ? 'selected' : ''} disabled={busy} onClick={() => setMode('create')}>Добавить точки</button>
                     </div>
                     <div className="composer-input">
-                        <textarea aria-label="Сообщение" value={prompt} maxLength={4000} disabled={busy} onChange={e => { setPrompt(e.target.value); setProposals([]); }} placeholder={mode === 'analyze' ? 'Что хотите узнать о скважинах?' : apiKey.trim() ? 'Название, координаты и данные скважины…' : 'Название;широта;долгота;глубина'} onKeyDown={e => {
+                        <textarea aria-label="Сообщение" value={prompt} maxLength={4000} disabled={busy} onChange={e => setPrompt(e.target.value)} placeholder={mode === 'analyze' ? 'Что хотите узнать о скважинах?' : 'Опишите точки и их координаты…'} onKeyDown={e => {
                             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); ask(e); }
                         }} />
                         <button type="submit" className="send-button" aria-label="Отправить сообщение" disabled={busy || !api || !online || (!prompt.trim() && !attachments.length) || Boolean(historyError)}><Icon name="send" /></button>
@@ -262,20 +324,20 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
             {view === 'settings' && <div className="assistant-page">
                 <h3>Настройки помощника</h3><p className="page-description">Модель и ключ вашего провайдера.</p>
                 <fieldset className="settings-card" disabled={busy}>
-                    <label>API-ключ<input type="password" autoComplete="off" value={apiKey} placeholder="Вставьте свой API-ключ" onChange={e => { setApiKey(e.target.value); setProposals([]); }} /></label>
-                    <label>Модель<input value={model} placeholder="Название модели у провайдера" onChange={e => { setModel(e.target.value); setProposals([]); }} /></label>
+                    <label>API-ключ<input type="password" autoComplete="off" value={apiKey} placeholder="Вставьте свой API-ключ" onChange={e => setApiKey(e.target.value)} /></label>
+                    <label>Модель<input value={model} placeholder="Название модели у провайдера" onChange={e => setModel(e.target.value)} /></label>
                     <label className="assistant-remember"><input type="checkbox" checked={rememberApiKey} onChange={e => updateDraft({ rememberApiKey: e.target.checked })} />Запомнить API-ключ на устройстве</label>
                     <p className="field-hint">Модель и текст запроса сохраняются автоматически. Ключ — только по галочке, локально без шифрования.</p>
                     {provider && <p className="provider-caption">Провайдер: {provider}</p>}
                 </fieldset>
                 <button className="soft-button full-width" disabled={busy} onClick={onRequestMapSettings}>Настройки подключения</button>
                 <button className="primary-button full-width" disabled={busy} onClick={() => {
-                    if (apiKey.trim() && !model.trim()) { setAnswer('Укажите название модели у вашего провайдера.'); return; }
-                    if (!api) connect(); else { setAnswer(''); setView('chat'); }
+                    if (!readyForAi()) return;
+                    setAnswer(''); setView('chat');
                 }}>Готово</button>
                 {answer && <p className="assistant-notice" role="status">{answer}</p>}
                 {draftError && <p className="assistant-notice" role="alert">{draftError}</p>}
-                <details className="settings-footnote"><summary>Как используются данные</summary><p>Ключ передаётся через сервер карты провайдеру. Запрос, переписка и выборка данных используются для ответа. Выбранные файлы разбираются сервером карты; с ключом ИИ текст замеров и уточнение передаются провайдеру. Без ключа работает локальный разбор.</p></details>
+                <details className="settings-footnote"><summary>Как используются данные</summary><p>Ключ передаётся через сервер карты провайдеру. Запрос, переписка и выборка данных используются для ответа ИИ. Текст выбранных замеров и уточнение также передаются провайдеру.</p></details>
             </div>}
         </section>
     </div>;

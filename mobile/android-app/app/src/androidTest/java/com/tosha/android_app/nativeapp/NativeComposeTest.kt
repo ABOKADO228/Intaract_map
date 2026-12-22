@@ -28,7 +28,7 @@ class NativeComposeTest {
         val vm = mutableStateOf<NativeViewModel?>(null)
         val areaId = "test-water-${newId()}"
         try {
-            db.put(SETTINGS, """{"serverUrl":"https://offline-map-proof.invalid","rememberKeys":false,"serverToken":""}""")
+            db.put(SETTINGS, """{"serverUrl":"https://offline-map-proof.invalid","rememberKeys":true,"serverToken":"session.offline-fixture","user":{"id":"fixture","login":"offline","role":"worker","internal":false}}""")
             // Generated MVT polygon; this fixture contains no downloaded map data.
             db.put("native.area:$areaId", """{"id":"$areaId","server":"https://offline-map-proof.invalid","name":"Synthetic water","bounds":[-85,-180,85,180],"maxZoom":0,"bytes":34,"tiles":{"0/0/0":"GiAKBXdhdGVyEhIYAyIOCQAAGoBAAACAQP8/AA8ogCB4Ag=="}}""")
             val cleared = CountDownLatch(1)
@@ -69,7 +69,7 @@ class NativeComposeTest {
         val name = "test-compose-${newId()}.db"; val db = NativeDatabase(context, name)
         val vm = mutableStateOf<NativeViewModel?>(null)
         try {
-            db.put(SETTINGS, """{"serverUrl":"https://compose-proof.invalid","rememberKeys":false,"serverToken":""}""")
+            db.put(SETTINGS, """{"serverUrl":"https://compose-proof.invalid","rememberKeys":true,"serverToken":"session.offline-fixture","user":{"id":"fixture","login":"offline","role":"worker","internal":false}}""")
             compose.runOnUiThread {
                 MapLibre.getInstance(context)
                 vm.value = NativeViewModel(context.applicationContext as Application, db).also { it.initialize() }

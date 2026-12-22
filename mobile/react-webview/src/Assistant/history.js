@@ -1,8 +1,20 @@
 export const HISTORY_KEY = 'intaract-map.ai-history.v1';
 
-export function readHistory(storage) {
+export function historyKey(scope = '') {
+    return scope ? `${HISTORY_KEY}:${encodeURIComponent(String(scope).trim().replace(/\/+$/, ''))}` : HISTORY_KEY;
+}
+
+export function readHistory(storage, scope = '') {
     try {
-        const text = storage.getItem(HISTORY_KEY);
+        let text = storage.getItem(historyKey(scope));
+        if (!text && scope) {
+            const ownerKey = `${HISTORY_KEY}.legacy-owner`;
+            const owner = storage.getItem(ownerKey);
+            if (!owner || owner === historyKey(scope)) {
+                text = storage.getItem(HISTORY_KEY);
+                if (text) storage.setItem(ownerKey, historyKey(scope));
+            }
+        }
         if (!text) return [];
         const data = JSON.parse(text);
         if (data.version !== 1 || !Array.isArray(data.sessions)) throw new Error();
@@ -19,13 +31,16 @@ export function readHistory(storage) {
     }
 }
 
-export function writeHistory(storage, sessions) {
-    try { storage.setItem(HISTORY_KEY, JSON.stringify({ version: 1, sessions })); }
+export function writeHistory(storage, sessions, scope = '') {
+    try { storage.setItem(historyKey(scope), JSON.stringify({ version: 1, sessions })); }
     catch { throw new Error('Не удалось сохранить историю на устройстве. Проверьте доступность хранилища и свободное место.'); }
 }
 
-export function clearHistory(storage) {
-    try { storage.removeItem(HISTORY_KEY); }
+export function clearHistory(storage, scope = '') {
+    try {
+        if (scope) storage.setItem(historyKey(scope), JSON.stringify({ version: 1, sessions: [] }));
+        else storage.removeItem(HISTORY_KEY);
+    }
     catch { throw new Error('Не удалось очистить историю на устройстве.'); }
 }
 
@@ -44,14 +59,14 @@ export function appendExchange(sessions, sessionId, prompt, mode, reply) {
     return { sessionId: session.id, sessions: [...sessions.filter(s => s.id !== session.id), session] };
 }
 
-export function markApplied(sessions, sessionId, count) {
+export function markApplied(sessions, sessionId, count, messageIndex = null) {
     return sessions.map(s => s.id !== sessionId ? s : { ...s, messages: s.messages.map((message, index) =>
-        index !== s.messages.length - 1 ? message : { ...message, applied: true, content: `${message.content}\nДобавлено: ${count}. Дубликаты пропущены.` }) });
+        index !== (messageIndex ?? s.messages.length - 1) ? message : { ...message, applied: true, content: `${message.content}\nДобавлено: ${count}. Дубликаты пропущены.` }) });
 }
 
-export function dismissProposal(sessions, sessionId) {
+export function dismissProposal(sessions, sessionId, messageIndex = null) {
     return sessions.map(s => s.id !== sessionId ? s : { ...s, messages: s.messages.map((message, index) =>
-        index !== s.messages.length - 1 ? message : { ...message, dismissed: true }) });
+        index !== (messageIndex ?? s.messages.length - 1) ? message : { ...message, dismissed: true }) });
 }
 
 export function contextMessages(session) {

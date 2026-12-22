@@ -1,6 +1,140 @@
 use super::*;
 use std::io::{Cursor, Write};
 
+use axum::{
+    Router,
+    body::{Body, to_bytes},
+    http::Request,
+    routing::post,
+};
+use sea_orm::{ConnectOptions, Database};
+use tower::ServiceExt;
+
+async fn app(_token: Option<String>) -> Router {
+    let mut options = ConnectOptions::new("sqlite::memory:");
+    options.max_connections(1).sqlx_logging(false);
+    let db = Database::connect(options).await.unwrap();
+    crate::migrate(&db).await.unwrap();
+    let provider = Router::new().route("/chat/completions", post(|Json(body): Json<Value>| async move {
+        let user: Value = serde_json::from_str(body["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap()).unwrap();
+        assert_eq!(user["mode"], "import");
+        let prompt = user["prompt"].as_str().unwrap();
+        let content = prompt.split("ДАННЫЕ ФАЙЛА:\n").nth(1).unwrap();
+        if content == "provider-error" { return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"private-provider-body"}))); }
+        if content == "provider-invalid" { return (StatusCode::OK, Json(json!({"choices":[{"finish_reason":"stop","message":{"content":"not json"}}]}))); }
+        let point = if let Ok(raw) = serde_json::from_str::<Value>(content) {
+            let mut selected = json!({});
+            for field in ["lat","lng","name","deep","filters","debit","comments"] { selected[field]=raw[field].clone(); }
+            selected
+        } else if content == "lat: 9\nlng: 8" {
+            json!({"name":"Ответ провайдера","lat":1,"lng":2,"deep":"45"})
+        } else if content.contains("Широта: 0") {
+            json!({"name":"A","lat":0,"lng":30.34,"deep":"120"})
+        } else if content.contains("59.93") || content.contains("59,93") {
+            json!({"name":"A","lat":59.93,"lng":30.34,"deep":if content.contains("200") {"200"} else if content.contains("150") {"150"} else {"120"}})
+        } else if content.contains("lat: 1\nlng: 2") {
+            json!({"name":"AI A","lat":1,"lng":2})
+        } else if content.contains("lat: 3\nlng: 4") {
+            json!({"name":"AI B","lat":3,"lng":4})
+        } else if content=="lat: 59\nlng: 30" {
+            json!({"name":null,"lat":59,"lng":30})
+        } else {
+            json!({"name":null,"lat":null,"lng":null})
+        };
+        let response = json!({"answer":"Проверьте данные ИИ; неизвестные координаты требуют уточнения.","points":[point]});
+        (StatusCode::OK, Json(json!({"choices":[{"finish_reason":"stop","message":{"content":response.to_string()}}]})))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, provider).await.unwrap();
+    });
+    crate::app::router_with_assistant(
+        AppState {
+            db,
+            token: Some("test-password".into()),
+        },
+        Arc::new(crate::assistant::Assistant::for_test(format!(
+            "http://{address}"
+        ))),
+    )
+}
+async fn call(app: &Router, method: &str, path: &str, mut body: Value) -> (StatusCode, Vec<u8>) {
+    if path == "/ai/import/preview" && body.get("api_key").is_none() {
+        body["api_key"] = json!("test-key");
+        body["model"] = json!("test-model");
+    }
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("Content-Type", "application/json")
+        .header("Authorization", "Bearer test-password")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    (
+        response.status(),
+        to_bytes(response.into_body(), 64 * 1024 * 1024)
+            .await
+            .unwrap()
+            .to_vec(),
+    )
+}
+fn value(bytes: &[u8]) -> Value {
+    serde_json::from_slice(bytes).unwrap()
+}
+fn point(id: &str) -> Value {
+    json!({"id":id,"lat":59.93,"lng":30.34,"name":"Well","color":"invalid","fileNames":[]})
+}
+
+#[tokio::test]
+async fn ai_only_import_rejects_missing_key_provider_failures_and_oversized_text_without_fallback()
+{
+    let app = app(None).await;
+    for key in [Value::Null, json!(" ")] {
+        let (status, bytes) = call(
+            &app,
+            "POST",
+            "/ai/import/preview",
+            json!({"api_key":key,"files":[upload("a.car",b"lat: 1\nlng: 2")]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(
+            value(&bytes)["error"]
+                .as_str()
+                .unwrap()
+                .contains("API-ключ")
+        );
+    }
+    for content in ["provider-error", "provider-invalid"] {
+        let (status, bytes) = call(
+            &app,
+            "POST",
+            "/ai/import/preview",
+            json!({"files":[upload("a.car",content.as_bytes())]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert!(!String::from_utf8_lossy(&bytes).contains("private-provider-body"));
+    }
+    let (status, bytes) = call(
+        &app,
+        "POST",
+        "/ai/import/preview",
+        json!({"files":[upload("a.car",&vec![b'a';48001])]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(value(&bytes)["error"].as_str().unwrap().contains("48000"));
+    assert!(
+        value(&call(&app, "GET", "/points", Value::Null).await.1)
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
 fn upload(name: &str, data: &[u8]) -> Value {
     json!({"name":name,"data":STANDARD.encode(data)})
 }
@@ -480,4 +614,26 @@ async fn legacy_archive_is_previewed_before_writes_and_keeps_primary_attachment(
         String::from_utf8_lossy(&bytes)
     );
     assert_eq!(value(&bytes)["points"][0]["fileName"], "a.car");
+}
+
+#[tokio::test]
+async fn extracted_fields_come_only_from_ai_even_when_local_labels_would_disagree() {
+    let app = app(None).await;
+    let plan = preview(
+        &app,
+        vec![upload("filename-is-not-the-name.car", b"lat: 9\nlng: 8")],
+    )
+    .await;
+    assert_eq!(plan["rows"][0]["point"]["name"], "Ответ провайдера");
+    assert_eq!(plan["rows"][0]["point"]["lat"], 1.0);
+    assert_eq!(plan["rows"][0]["point"]["lng"], 2.0);
+    let unknown = preview(&app, vec![upload("do-not-invent-a-name.car", b"unknown")]).await;
+    assert!(unknown["rows"][0]["point"]["name"].is_null());
+    assert!(unknown["rows"][0]["point"]["lat"].is_null());
+    assert!(
+        value(&call(&app, "GET", "/points", Value::Null).await.1)
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
 }

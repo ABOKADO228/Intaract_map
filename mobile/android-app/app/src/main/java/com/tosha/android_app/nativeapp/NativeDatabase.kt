@@ -11,7 +11,20 @@ import java.io.File
 internal class NativeDatabase(context: Context, name: String = "intaract-native.db") : SQLiteOpenHelper(context, name, null, 1) {
     override fun onCreate(db: SQLiteDatabase) { db.execSQL("CREATE TABLE documents (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL)") }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = error("Unsupported database version")
-    @Synchronized fun text(key: String): String? = readableDatabase.rawQuery("SELECT value FROM documents WHERE key=?", arrayOf(key)).use { if (it.moveToFirst()) it.getString(0) else null }
+    @Synchronized fun text(key: String): String? {
+        val value = StringBuilder()
+        var offset = 1
+        while (true) {
+            val part = readableDatabase.rawQuery("SELECT substr(value,?,?) FROM documents WHERE key=?", arrayOf(offset.toString(), "32768", key)).use {
+                if (!it.moveToFirst()) return null
+                it.getString(0)
+            }
+            value.append(part)
+            val count = part.codePointCount(0, part.length)
+            if (count < 32768) return value.toString()
+            offset += count
+        }
+    }
     @Synchronized fun json(key: String, fallback: () -> JSONObject = { JSONObject() }) = text(key)?.let(::JSONObject) ?: fallback()
     @Synchronized fun put(key: String, value: String) { put(writableDatabase, key, value) }
     @Synchronized fun delete(key: String) { writableDatabase.delete("documents", "key=?", arrayOf(key)) }

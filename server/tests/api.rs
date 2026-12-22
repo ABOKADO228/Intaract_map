@@ -9,9 +9,6 @@ use sea_orm::{ConnectOptions, Database};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-#[path = "api/assistant_import.rs"]
-mod assistant_import;
-
 async fn app(token: Option<String>) -> Router {
     let mut options = ConnectOptions::new("sqlite::memory:");
     options.max_connections(1).sqlx_logging(false);

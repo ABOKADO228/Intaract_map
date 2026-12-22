@@ -10,6 +10,8 @@ from PyQt5.QtWidgets import (
 
 
 def import_problem(plan):
+    if not plan["rows"]:
+        return "В файлах не найдены точки для импорта."
     for index, row in enumerate(plan["rows"]):
         action = row["action"]
         if action not in {"skip", "create", "update", "attach"}:
@@ -45,11 +47,14 @@ class ImportReview(QFrame):
         super().__init__(parent)
         self.plan = None
         self.root = QVBoxLayout(self)
+        self.root.setContentsMargins(0, 0, 0, 0)
+        self.root.setSpacing(8)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self.scroll.setMinimumHeight(230)
-        self.root.addWidget(self.scroll)
+        self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setMinimumHeight(80)
+        self.root.addWidget(self.scroll, 1)
         self.problem = QLabel()
         self.problem.setWordWrap(True)
         self.root.addWidget(self.problem)
@@ -68,11 +73,14 @@ class ImportReview(QFrame):
         self.hide()
 
     def show_plan(self, plan):
+        position = self.scroll.verticalScrollBar().value() if self.plan and self.plan.get("id") == plan.get("id") else 0
         self.plan = copy.deepcopy(plan)
         content = QWidget()
         layout = QVBoxLayout(content)
+        layout.setContentsMargins(0, 0, 8, 0)
+        layout.setSizeConstraint(QVBoxLayout.SetMinimumSize)
         self.fields, self.actions, self.targets = [], [], []
-        heading = QLabel("Проверьте точки и выберите действия для дублей и замечаний. Координаты — WGS84. Для поиска существующей точки укажите её название и нажмите «Проверить дубли».")
+        heading = QLabel("Проверьте данные и действия. Координаты — WGS84. После изменения названий проверьте дубли ещё раз.")
         heading.setWordWrap(True)
         layout.addWidget(heading)
         for warning in plan["warnings"]:
@@ -86,8 +94,11 @@ class ImportReview(QFrame):
             source = QLabel(row["source"])
             source.setTextFormat(Qt.PlainText)
             source.setWordWrap(True)
-            form.addRow("Источник", source)
-            notes = list(row["issues"])
+            details = QWidget()
+            details_layout = QVBoxLayout(details)
+            details_layout.setContentsMargins(0, 0, 0, 0)
+            details_layout.addWidget(source)
+            notes = []
             if row["previous"]:
                 notes.append("Похожие точки внутри импорта: " + ", ".join(str(int(key[4:]) + 1) for key in row["previous"]))
             for point in row["matches"]:
@@ -98,7 +109,19 @@ class ImportReview(QFrame):
             label = QLabel("\n\n".join(notes))
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)
-            form.addRow(label)
+            details_layout.addWidget(label)
+            details_button = QPushButton("Источник и совпадения ▾")
+            details_button.setObjectName("quiet")
+            details_button.setCheckable(True)
+            details_button.toggled.connect(details.setVisible)
+            form.addRow(details_button)
+            form.addRow(details)
+            details.hide()
+            if row["issues"]:
+                issues = QLabel("\n".join(row["issues"]))
+                issues.setTextFormat(Qt.PlainText)
+                issues.setWordWrap(True)
+                form.addRow(issues)
             action = QComboBox()
             action.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
             action.setMinimumContentsLength(16)
@@ -119,6 +142,8 @@ class ImportReview(QFrame):
                 target.addItem(f"{p.get('name') or p['id']} · {p['lat']}, {p['lng']}", p["id"])
             for key in row["previous"]:
                 target.addItem(f"Точка {int(key[4:]) + 1} из этого импорта", key)
+            target.setCurrentIndex(max(0, target.findData(row["target"])))
+            row["target"] = target.currentData()
             form.addRow("К какой точке", target)
             fields = {}
             for field, title in (("name", "Название"), ("lat", "Широта"), ("lng", "Долгота"), ("deep", "Глубина"), ("filters", "Фильтры"), ("debit", "Дебит"), ("comments", "Комментарий")):
@@ -143,6 +168,7 @@ class ImportReview(QFrame):
         if old is not None:
             old.deleteLater()
         self.scroll.setWidget(content)
+        self.scroll.verticalScrollBar().setValue(position)
         self.validate()
         self.show()
 
@@ -172,6 +198,7 @@ class ImportReview(QFrame):
         # During construction later row controls have not been created yet.
         message = import_problem(self.plan)
         self.problem.setText(message)
+        self.problem.setVisible(bool(message))
         self.apply.setEnabled(not message)
 
     def clear(self):

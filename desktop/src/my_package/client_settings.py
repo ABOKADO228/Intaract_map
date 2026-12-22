@@ -29,6 +29,8 @@ def load_settings(path):
         defaults["remember_keys"] = saved.get("remember_keys") is True
         for field in ("server_token",):
             defaults[field] = str(saved.get(field, "")) if defaults["remember_keys"] else ""
+        if defaults["server_token"].startswith("session.") and isinstance(saved.get("user"), dict):
+            defaults["user"] = saved["user"]
     except FileNotFoundError:
         pass
     except (OSError, ValueError, TypeError, KeyError):
@@ -41,6 +43,8 @@ def save_settings(path, settings):
     remembered = bool(settings.get("remember_keys"))
     data = {"server_url": normalize_server_url(settings["server_url"]), "remember_keys": remembered,
             "server_token": settings.get("server_token", "").strip() if remembered else ""}
+    if remembered and data["server_token"].startswith("session.") and isinstance(settings.get("user"), dict):
+        data["user"] = settings["user"]
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = None
     try:

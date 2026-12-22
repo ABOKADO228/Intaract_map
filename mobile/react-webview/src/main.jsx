@@ -1,7 +1,7 @@
 import { createRoot } from 'react-dom/client'
 import { Component } from 'react'
 import './index.css'
-import MapView from './MapView/MapView.jsx'
+import AuthApp from './AuthApp.jsx'
 
 if (import.meta.env.PROD && location.protocol !== 'file:' && 'serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {
@@ -20,7 +20,7 @@ class LocalDataBoundary extends Component {
 createRoot(document.getElementById('root')).render(
     <LocalDataBoundary>
         <div id="container__MapView">
-            <MapView />
+            <AuthApp />
         </div>
     </LocalDataBoundary>,
 )

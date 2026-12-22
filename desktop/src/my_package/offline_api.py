@@ -206,6 +206,8 @@ class OfflineApi:
         try:
             # Test credentials before uploading. Authentication errors preserve the queue.
             self.remote.request("GET", "/health", timeout=(3, 5))
+            if self.remote.token.startswith("session."):
+                self.remote.identity = self.remote.request("GET", "/auth/me", timeout=(3, 5))
             with self.lock:
                 uploads = list(self.state["uploads"])
             for name in uploads:

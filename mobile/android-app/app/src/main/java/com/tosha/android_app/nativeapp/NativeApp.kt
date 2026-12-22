@@ -6,6 +6,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,7 +48,10 @@ internal fun NativeApp(vm: NativeViewModel) {
         if (current != null && (p == null || current.optString("id").isBlank() || current.optString("id") != p.optString("id"))) confirm = "Заменить текущий черновик другой точкой?" to action
         else action()
     }
-    LaunchedEffect(state.message) { if (state.message.isNotBlank()) { snackbar.showSnackbar(state.message, withDismissAction = true); vm.notice("") } }
+    LaunchedEffect(state.message, state.authenticated) { if (state.authenticated && state.message.isNotBlank()) { snackbar.showSnackbar(state.message, withDismissAction = true); vm.notice("") } }
+    LaunchedEffect(state.authenticated, state.user.optString("role")) {
+        if (!state.authenticated || (screen == "users" && state.user.optString("role") != "admin")) screen = "map"
+    }
     LaunchedEffect(state.settings.optString("serverUrl")) {
         if (state.settings.optString("serverUrl").isBlank()) screen = "connection"
         else if (state.mapDraft.optBoolean("editorOpen") && state.mapDraft.nullableObject("point") != null) screen = "point"
@@ -54,7 +60,31 @@ internal fun NativeApp(vm: NativeViewModel) {
         if (screen == "point") vm.updateMap(JSONObject().put("editorOpen", false))
         close()
     }
-    MaterialTheme(colorScheme = lightColorScheme(primary = Color(0xFF247663), secondary = Color(0xFF55796A), surface = Color(0xFFFFFEFB))) {
+    if (!state.authenticated) {
+        MaterialTheme {
+            Surface(Modifier.fillMaxSize()) {
+                Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Spacer(Modifier.height(32.dp))
+                    Text("Intaract Map", style = MaterialTheme.typography.headlineMedium)
+                    Text("Вход в приложение", style = MaterialTheme.typography.titleLarge)
+                    if (!state.ready) Text("Подготавливаем локальные данные…")
+                    ConnectionFields(state, vm) { screen = "map" }
+                    if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (state.message.isNotBlank()) Text(state.message, color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+        return
+    }
+    MaterialTheme(colorScheme = lightColorScheme(
+        primary = Color(0xFF247663), onPrimary = Color.White,
+        primaryContainer = Color(0xFFE0F0E7), onPrimaryContainer = Color(0xFF173C30),
+        secondary = Color(0xFF55796A), secondaryContainer = Color(0xFFE7F0EA), onSecondaryContainer = Color(0xFF294538),
+        surface = Color(0xFFFFFEFB), onSurface = Color(0xFF243D35), surfaceTint = Color(0xFF247663),
+        surfaceVariant = Color(0xFFEDF4F0), onSurfaceVariant = Color(0xFF53685E),
+        surfaceContainerLow = Color(0xFFFAFCFA), surfaceContainer = Color(0xFFF4F8F5),
+        outline = Color(0xFF93A89B), outlineVariant = Color(0xFFDCE6DF),
+    )) {
         Box(Modifier.fillMaxSize()) {
             NativeMap(vm, state, Modifier.fillMaxSize(), { openPoint(it) }, { openPoint(null) })
             Surface(shape = MaterialTheme.shapes.large, tonalElevation = 2.dp, modifier = Modifier.statusBarsPadding().padding(16.dp).align(Alignment.TopStart)) {
@@ -74,30 +104,28 @@ internal fun NativeApp(vm: NativeViewModel) {
         }
         if (screen != "map") ModalBottomSheet(onDismissRequest = {
             if (!state.busy) { if (screen == "point") vm.updateMap(JSONObject().put("editorOpen", false)); close() }
-        }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-            Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding().verticalScroll(sheetScroll).padding(horizontal = 20.dp).padding(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) {
+            Column(Modifier.fillMaxWidth().fillMaxHeight(0.92f).imePadding().then(if (screen == "assistant") Modifier else Modifier.verticalScroll(sheetScroll)).padding(horizontal = 20.dp).padding(bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(when (screen) { "menu" -> "Меню"; "connection" -> "Подключение"; "maps" -> "Карты и синхронизация"; "point" -> "Точка"; "points" -> "Точки на карте"; else -> "Помощник" }, style = MaterialTheme.typography.titleLarge)
+                    Text(when (screen) { "menu" -> "Меню"; "users" -> "Пользователи"; "connection" -> "Подключение"; "maps" -> "Карты и синхронизация"; "point" -> "Точка"; "points" -> "Точки на карте"; else -> "Помощник" }, style = MaterialTheme.typography.titleLarge)
                     TextButton(onClick = { if (screen == "point") vm.updateMap(JSONObject().put("editorOpen", false)); close() }, enabled = !state.busy) { Text("Закрыть") }
                 }
                 if (state.busy || state.syncing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 when (screen) {
                     "menu" -> {
                         Text("${state.document.getJSONObject("pending").length()} изменений ждут синхронизации", style = MaterialTheme.typography.bodySmall)
-                        MenuRow("Подключение", !state.busy) { screen = "connection" }
+                        Text("${state.user.optString("login")} · ${if (state.user.optString("role") == "admin") "Администратор" else "Работник"}")
+                        if (state.user.optString("role") == "admin") MenuRow("Пользователи", !state.busy) { screen = "users"; vm.loadUsers() }
+                        MenuRow("Выйти / сменить сервер", !state.busy) { vm.logout() }
                         MenuRow("Точки на карте") { screen = "points" }
                         MenuRow("Карты и синхронизация") { screen = "maps" }
                         MenuRow("Новая точка", !state.busy) { openPoint(null) }
                     }
                     "connection" -> {
-                        Field("Адрес сервера", state.connection.optString("serverUrl"), enabled = !state.busy) { vm.updateConnection("serverUrl", it) }
-                        Field("Пароль сервера", state.connection.optString("serverToken"), secret = true, enabled = !state.busy) { vm.updateConnection("serverToken", it) }
-                        Toggle("Запомнить пароль на устройстве", state.connection.optBoolean("rememberKeys")) { vm.updateConnection("rememberKeys", it) }
-                        Text("Поля сохраняются автоматически. Пароль — только по галочке, локально без шифрования.", style = MaterialTheme.typography.bodySmall)
-                        OutlinedButton(onClick = vm::checkConnection, enabled = !state.busy) { Text("Проверить сервер") }
-                        Button(onClick = { vm.applyConnection(close) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Сохранить") }
-                        Text("На телефоне укажите адрес сервера в сети. localhost — сам телефон, 10.0.2.2 — адрес только для эмулятора.", style = MaterialTheme.typography.bodySmall)
+                        Text("Для смены учётной записи или сервера выйдите и авторизуйтесь снова.")
+                        Button(onClick = vm::logout, enabled = !state.busy) { Text("Выйти") }
                     }
+                    "users" -> if (state.user.optString("role") == "admin") UsersScreen(state, vm) { question, action -> confirm = question to action }
                     "point" -> {
                         val point = state.mapDraft.nullableObject("point")
                         if (point == null) Text("Нет черновика") else {
@@ -147,19 +175,20 @@ internal fun NativeApp(vm: NativeViewModel) {
                         OutlinedButton(onClick = { vm.clearMapCache() }, enabled = !state.busy) { Text("Очистить временный кэш") }
                     }
                     "assistant" -> {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            for (tab in listOf("Чат", "История", "Настройки")) FilterChip(selected = chatTab == tab, onClick = { chatTab = tab }, label = { Text(tab) })
+                        val chatTabs = listOf("Чат", "История", "Настройки")
+                        SecondaryTabRow(selectedTabIndex = chatTabs.indexOf(chatTab).coerceAtLeast(0), containerColor = MaterialTheme.colorScheme.surface) {
+                            for (tab in chatTabs) Tab(selected = chatTab == tab, onClick = { chatTab = tab }, text = { Text(tab) }, enabled = !state.busy)
                         }
                         when (chatTab) {
-                            "Настройки" -> {
-                                Field("Модель", state.aiDraft.optString("model"), enabled = !state.busy) { vm.updateAi("model", it) }
+                            "Настройки" -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Field("Модель (необязательно)", state.aiDraft.optString("model"), enabled = !state.busy) { vm.updateAi("model", it) }
                                 Field("API-ключ", state.aiDraft.optString("apiKey"), secret = true, enabled = !state.busy) { vm.updateAi("apiKey", it) }
                                 Toggle("Запомнить API-ключ на устройстве", state.aiDraft.optBoolean("rememberApiKey")) { vm.updateAi("rememberApiKey", it) }
-                                Text("Модель и запрос сохраняются автоматически. Ключ — только по галочке, локально без шифрования. Пустой ключ включает деморежим.", style = MaterialTheme.typography.bodySmall)
-                                Text("С ключом ИИ запрос, история и текст выбранных файлов передаются вашему провайдеру через сервер карты.", style = MaterialTheme.typography.bodySmall)
+                                Text("Для работы нужен API-ключ. Пустая модель использует настройку сервера.", style = MaterialTheme.typography.bodySmall)
+                                Text("Запрос, история и текст файлов передаются провайдеру через сервер карты. Ключ сохраняется на устройстве только по галочке, без шифрования.", style = MaterialTheme.typography.bodySmall)
                                 OutlinedButton(onClick = { screen = "connection" }, enabled = !state.busy) { Text("Подключение к серверу") }
                             }
-                            "История" -> {
+                            "История" -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Button(onClick = { vm.selectSession(""); chatTab = "Чат" }, enabled = !state.busy) { Text("Новый диалог") }
                                 val sessions = state.history.optJSONArray("sessions")?.objects().orEmpty().sortedByDescending { it.optString("updated_at") }
                                 for (s in sessions) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -168,37 +197,7 @@ internal fun NativeApp(vm: NativeViewModel) {
                                 }
                                 if (sessions.isNotEmpty()) TextButton(onClick = { confirm = "Удалить все диалоги? Точки останутся." to { vm.deleteSession(null) } }, enabled = !state.busy) { Text("Очистить историю") }
                             }
-                            else -> {
-                                val session = state.history.optJSONArray("sessions")?.objects()?.find { it.optString("id") == state.aiDraft.optString("sessionId") }
-                                TextButton(onClick = { vm.selectSession("") }, enabled = !state.busy) { Text("Новый диалог") }
-                                if (session == null) Text("Что хотите узнать о скважинах?", style = MaterialTheme.typography.titleMedium)
-                                val transcriptScroll = rememberScrollState()
-                                LaunchedEffect(session?.optJSONArray("messages")?.length()) { transcriptScroll.scrollTo(transcriptScroll.maxValue) }
-                                Column(Modifier.fillMaxWidth().heightIn(max = 300.dp).verticalScroll(transcriptScroll), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    for (m in session?.optJSONArray("messages")?.objects().orEmpty()) {
-                                        Text(if (m.getString("role") == "user") "Вы" else "Помощник", style = MaterialTheme.typography.labelSmall)
-                                        Text(m.optString("content"))
-                                    }
-                                }
-                                val last = session?.optJSONArray("messages")?.objects()?.lastOrNull()
-                                val proposals = last?.optJSONArray("points")?.objects().orEmpty()
-                                if (proposals.isNotEmpty() && last?.optBoolean("applied") != true && last?.optBoolean("dismissed") != true) {
-                                    Text("Предложено точек: ${proposals.size}", style = MaterialTheme.typography.titleSmall)
-                                    for (p in proposals) Text("${p.textValue("name")} · ${p.optDouble("lat")}, ${p.optDouble("lng")} · ${p.textValue("deep")} м")
-                                    Button(onClick = vm::applyProposals, enabled = !state.busy) { Text("Добавить на карту") }
-                                    TextButton(onClick = vm::discardProposals, enabled = !state.busy) { Text("Не добавлять") }
-                                }
-                                if (state.answer.isNotBlank()) Text(state.answer)
-                                state.importPlan?.let { ImportReview(it, vm, state.busy) }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    for ((id, title) in listOf("analyze" to "Анализ", "create" to "Добавить точки")) FilterChip(selected = state.aiDraft.optString("mode", "analyze") == id, onClick = { vm.updateAi("mode", id) }, label = { Text(title) }, enabled = !state.busy)
-                                }
-                                Field("Сообщение", state.aiDraft.optString("prompt"), enabled = !state.busy, multiline = true) { vm.updateAi("prompt", it) }
-                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    OutlinedButton(onClick = { picker.launch(arrayOf("*/*")) }, enabled = !state.busy) { Text("Файлы") }
-                                    Button(onClick = vm::ask, enabled = !state.busy) { Text("Отправить") }
-                                }
-                            }
+                            else -> AssistantChat(state, vm, { picker.launch(arrayOf("*/*")) }, { chatTab = "Настройки" })
                         }
                     }
                 }
@@ -208,8 +207,124 @@ internal fun NativeApp(vm: NativeViewModel) {
     }
 }
 
+@Composable private fun ColumnScope.AssistantChat(state: NativeState, vm: NativeViewModel, pickFiles: () -> Unit, openSettings: () -> Unit) {
+    val sessionId = state.aiDraft.optString("sessionId")
+    val session = state.history.optJSONArray("sessions")?.objects()?.find { it.optString("id") == sessionId }
+    val messages = session?.optJSONArray("messages")?.objects().orEmpty()
+    val transcript = remember(sessionId) { LazyListState() }
+    var previousCount by remember(sessionId) { mutableIntStateOf(0) }
+    var followReplies by remember(sessionId) { mutableStateOf(true) }
+    LaunchedEffect(transcript) {
+        snapshotFlow { transcript.isScrollInProgress }.collect { scrolling ->
+            if (!scrolling) followReplies = !transcript.canScrollForward
+        }
+    }
+    LaunchedEffect(sessionId, messages.size) {
+        if (messages.isNotEmpty() && (previousCount == 0 || followReplies)) transcript.scrollToItem(messages.lastIndex)
+        previousCount = messages.size
+    }
+    LazyColumn(Modifier.fillMaxWidth().weight(1f), state = transcript, verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+        if (messages.isEmpty()) item { Text("Что хотите узнать о скважинах?", style = MaterialTheme.typography.titleMedium) }
+        itemsIndexed(messages, key = { index, message -> message.optString("id").ifBlank { "$sessionId:$index" } }) { index, message ->
+            Surface(color = if (message.optString("role") == "user") MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(if (message.optString("role") == "user") "Вы" else "Помощник", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (message.optString("content").isNotBlank()) Text(message.optString("content"))
+                    message.optJSONArray("attachments")?.objects()?.forEach { Text(it.optString("name"), style = MaterialTheme.typography.bodySmall) }
+                    val proposals = message.optJSONArray("points")?.objects().orEmpty()
+                    if (proposals.isNotEmpty()) {
+                        Text("Точек: ${proposals.size}" + when { message.optBoolean("applied") -> " · добавлены"; message.optBoolean("dismissed") -> " · отклонены"; else -> "" }, style = MaterialTheme.typography.labelMedium)
+                        if (!message.optBoolean("applied") && !message.optBoolean("dismissed")) {
+                            var expanded by rememberSaveable(sessionId, index) { mutableStateOf(false) }
+                            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть точки" else "Посмотреть точки") }
+                            if (expanded) for (point in proposals) Text("${point.textValue("name")} · ${point.optDouble("lat")}, ${point.optDouble("lng")} · ${point.textValue("deep")} м", style = MaterialTheme.typography.bodySmall)
+                            Button(onClick = { vm.applyProposals(sessionId, index) }, enabled = !state.busy) { Text("Добавить на карту") }
+                            TextButton(onClick = { vm.discardProposals(sessionId, index) }, enabled = !state.busy) { Text("Не добавлять") }
+                        }
+                    }
+                }
+            }
+        }
+        state.importPlan?.let { plan -> item(key = "import-review") { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { ImportReview(plan, vm, state.busy) } } }
+    }
+    HorizontalDivider()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (state.attachments.isNotEmpty()) Column(Modifier.heightIn(max = 96.dp).verticalScroll(rememberScrollState())) {
+            state.attachments.forEachIndexed { index, name ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(name, Modifier.weight(1f), maxLines = 1, style = MaterialTheme.typography.bodySmall)
+                    TextButton(onClick = { vm.removeAttachment(index) }, enabled = !state.busy) { Text("Убрать") }
+                }
+            }
+        }
+        OutlinedTextField(value = state.aiDraft.optString("prompt"), onValueChange = { vm.updateAi("prompt", it) }, placeholder = { Text("Сообщение") }, minLines = 1, maxLines = 4, enabled = !state.busy, modifier = Modifier.fillMaxWidth())
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            TextButton(onClick = pickFiles, enabled = !state.busy) { Text("Файлы") }
+            var modeMenu by remember { mutableStateOf(false) }
+            Box {
+                TextButton(onClick = { modeMenu = true }, enabled = !state.busy) { Text(if (state.aiDraft.optString("mode", "analyze") == "create") "Точки" else "Анализ") }
+                DropdownMenu(expanded = modeMenu, onDismissRequest = { modeMenu = false }) {
+                    for ((id, title) in listOf("analyze" to "Анализ", "create" to "Добавить точки")) DropdownMenuItem(text = { Text(title) }, onClick = { vm.updateAi("mode", id); modeMenu = false })
+                }
+            }
+            Spacer(Modifier.weight(1f))
+            if (state.aiDraft.optString("apiKey").isBlank()) TextButton(onClick = openSettings, enabled = !state.busy) { Text("API-ключ") }
+            else Button(onClick = vm::ask, enabled = !state.busy && (state.aiDraft.optString("prompt").isNotBlank() || state.attachments.isNotEmpty())) { Text("Отправить") }
+        }
+    }
+}
+
 internal val pointLabels = listOf("name" to "Название", "lat" to "Широта", "lng" to "Долгота", "deep" to "Глубина, м", "filters" to "Фильтры", "debit" to "Дебит", "comments" to "Комментарий")
 internal fun JSONObject.textValue(key: String) = if (isNull(key)) "" else opt(key)?.toString() ?: ""
+@Composable
+private fun ConnectionFields(state: NativeState, vm: NativeViewModel, onDone: () -> Unit) {
+    val mode = state.connection.optString("mode", "user")
+    Field("Адрес сервера", state.connection.optString("serverUrl"), enabled = !state.busy) { vm.updateConnection("serverUrl", it) }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = mode == "user", enabled = !state.busy, onClick = { vm.updateConnection("mode", "user"); vm.updateConnection("password", "") }, label = { Text("Сотрудник") })
+        FilterChip(selected = mode == "internal", enabled = !state.busy, onClick = { vm.updateConnection("mode", "internal"); vm.updateConnection("password", "") }, label = { Text("Администратор internal") })
+    }
+    if (mode == "user") Field("Логин", state.connection.optString("login"), enabled = !state.busy) { vm.updateConnection("login", it) }
+    Field(if (mode == "internal") "Пароль сервера" else "Пароль пользователя", state.connection.optString("password"), secret = true, enabled = !state.busy) { vm.updateConnection("password", it) }
+    Toggle("Запомнить сессию на этом устройстве", state.connection.optBoolean("rememberKeys")) { vm.updateConnection("rememberKeys", it) }
+    Button(onClick = { vm.applyConnection(onDone) }, enabled = state.ready && !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Войти") }
+    Text("Администратор назначает роли пользователям. Пароль сервера нужен только для входа internal.", style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun UsersScreen(state: NativeState, vm: NativeViewModel, confirm: (String, () -> Unit) -> Unit) {
+    var login by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var role by remember { mutableStateOf("worker") }
+    Text("Новый пользователь", style = MaterialTheme.typography.titleMedium)
+    Field("Логин", login, enabled = !state.busy) { login = it }
+    Field("Пароль", password, secret = true, enabled = !state.busy) { password = it }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilterChip(selected = role == "worker", enabled = !state.busy, onClick = { role = "worker" }, label = { Text("Работник") })
+        FilterChip(selected = role == "admin", enabled = !state.busy, onClick = { role = "admin" }, label = { Text("Администратор") })
+    }
+    Button(onClick = { vm.createUser(login, password, role) { login = ""; password = "" } }, enabled = !state.busy && login.isNotBlank() && password.isNotBlank()) { Text("Создать пользователя") }
+    OutlinedButton(onClick = vm::loadUsers, enabled = !state.busy) { Text("Обновить список") }
+    for (user in state.users) OutlinedCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Text(user.getString("login"), style = MaterialTheme.typography.titleMedium)
+            Text(if (user.getString("role") == "admin") "Администратор" else "Работник")
+            TextButton(onClick = { vm.userRole(user.getString("id"), if (user.getString("role") == "admin") "worker" else "admin") }, enabled = !state.busy) { Text("Изменить роль") }
+            TextButton(onClick = { confirm("Удалить ${user.getString("login")} и завершить все его сессии?") { vm.deleteUser(user.getString("id")) } }, enabled = !state.busy) { Text("Удалить") }
+        }
+    }
+    if (state.user.optBoolean("internal")) {
+        var current by remember { mutableStateOf("") }
+        var next by remember { mutableStateOf("") }
+        HorizontalDivider()
+        Text("Пароль сервера · только internal", style = MaterialTheme.typography.titleMedium)
+        Text("Смена завершит все сессии internal. Потребуется войти с новым паролем.", style = MaterialTheme.typography.bodySmall)
+        Field("Текущий пароль сервера", current, secret = true, enabled = !state.busy) { current = it }
+        Field("Новый пароль сервера", next, secret = true, enabled = !state.busy) { next = it }
+        Button(onClick = { vm.changeServerPassword(current, next) }, enabled = !state.busy && current.isNotBlank() && next.isNotBlank()) { Text("Изменить пароль сервера") }
+    }
+}
+
 @Composable private fun MenuRow(label: String, enabled: Boolean = true, action: () -> Unit) { TextButton(onClick = action, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text(label, Modifier.fillMaxWidth()) } }
 @Composable internal fun Field(label: String, value: String, secret: Boolean = false, numeric: Boolean = false, enabled: Boolean = true, multiline: Boolean = false, update: (String) -> Unit) {
     OutlinedTextField(value = value, onValueChange = update, label = { Text(label) }, singleLine = !multiline, minLines = if (multiline) 3 else 1, modifier = Modifier.fillMaxWidth(), enabled = enabled,
@@ -219,34 +334,66 @@ internal fun JSONObject.textValue(key: String) = if (isNull(key)) "" else opt(ke
 @Composable private fun Toggle(label: String, checked: Boolean, update: (Boolean) -> Unit) { Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) { Checkbox(checked, update); Text(label, style = MaterialTheme.typography.bodySmall) } }
 
 @Composable private fun ImportReview(plan: JSONObject, vm: NativeViewModel, busy: Boolean) {
-    Text("Проверьте импорт", style = MaterialTheme.typography.titleMedium)
-    for (warning in (0 until plan.getJSONArray("warnings").length()).map { plan.getJSONArray("warnings").getString(it) }) Text(warning, style = MaterialTheme.typography.bodySmall)
-    for ((index, row) in plan.getJSONArray("rows").objects().withIndex()) {
-        OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("Точка ${index + 1} · ${row.optString("source")}")
-            Text(row.optJSONArray("issues")?.toString() ?: "", style = MaterialTheme.typography.bodySmall)
-            fun edit(field: String, value: Any) { val next = plan.copyJson(); next.getJSONArray("rows").getJSONObject(index).put(field, value); vm.updateImport(next) }
-            for ((action, title) in listOf("skip" to "Пропустить", "create" to "Создать", "update" to "Обновить", "attach" to "Прикрепить")) {
-                Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(selected = row.optString("action") == action, onClick = { edit("action", action) }, enabled = !busy); Text(title) }
+    val rows = plan.getJSONArray("rows").objects()
+    Text("Проверьте импорт · ${rows.size}", style = MaterialTheme.typography.titleMedium)
+    plan.optJSONArray("warnings")?.let { warnings -> for (i in 0 until warnings.length()) Text(warnings.getString(i), style = MaterialTheme.typography.bodySmall) }
+    for ((index, row) in rows.withIndex()) {
+        var expanded by rememberSaveable(plan.optString("id"), index) { mutableStateOf(false) }
+        val point = row.getJSONObject("point")
+        fun edit(field: String, value: Any) {
+            val next = JSONObject()
+            plan.items().forEach { (key, entry) -> next.put(key, if (key == "rows") JSONArray(entry.toString()) else entry) }
+            next.getJSONArray("rows").getJSONObject(index).put(field, value); vm.updateImport(next)
+        }
+        val actions = listOf("" to "Выберите действие", "create" to "Создать точку", "update" to "Обновить точку", "attach" to "Прикрепить файлы", "skip" to "Пропустить")
+        OutlinedCard(Modifier.fillMaxWidth()) { Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(point.textValue("name").ifBlank { "Точка ${index + 1}" }, style = MaterialTheme.typography.titleSmall)
+            Text(if (point.isNull("lat") || point.isNull("lng")) "Нужно уточнить координаты" else "${point.textValue("lat")}, ${point.textValue("lng")}", style = MaterialTheme.typography.bodySmall)
+            val issues = row.optJSONArray("issues") ?: JSONArray()
+            for (i in 0 until issues.length()) Text(issues.getString(i), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+            var actionMenu by remember { mutableStateOf(false) }
+            Box {
+                OutlinedButton(onClick = { actionMenu = true }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text(actions.find { it.first == row.optString("action") }?.second ?: "Выберите действие") }
+                DropdownMenu(expanded = actionMenu, onDismissRequest = { actionMenu = false }) {
+                    actions.filter { it.first.isNotBlank() }.forEach { (id, title) -> DropdownMenuItem(text = { Text(title) }, onClick = { edit("action", id); actionMenu = false }) }
+                }
             }
             if (row.optString("action") in listOf("update", "attach")) {
-                for (p in row.getJSONArray("matches").objects()) Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(row.optString("target") == p.getString("id"), onClick = { edit("target", p.getString("id")) }, enabled = !busy); Text(p.optString("name") + " · " + p.optDouble("lat") + ", " + p.optDouble("lng"))
-                }
-                val previous = row.optJSONArray("previous") ?: JSONArray()
-                for (i in 0 until previous.length()) { val target = previous.getString(i)
-                    Row(verticalAlignment = Alignment.CenterVertically) { RadioButton(row.optString("target") == target, onClick = { edit("target", target) }, enabled = !busy); Text("Предыдущая точка $target") }
+                val targets = row.optJSONArray("matches")?.objects().orEmpty().map { it.getString("id") to "${it.optString("name")} · ${it.optDouble("lat")}, ${it.optDouble("lng")}" } +
+                    (row.optJSONArray("previous") ?: JSONArray()).let { previous -> (0 until previous.length()).map { previous.getString(it) to "Предыдущая точка ${previous.getString(it).substringAfter(':').toIntOrNull()?.plus(1) ?: previous.getString(it)}" } }
+                var targetMenu by remember { mutableStateOf(false) }
+                Box {
+                    OutlinedButton(onClick = { targetMenu = true }, enabled = !busy && targets.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text(targets.find { it.first == row.optString("target") }?.second ?: if (targets.isEmpty()) "Сначала уточните данные и проверьте дубли" else "Выберите точку") }
+                    DropdownMenu(expanded = targetMenu, onDismissRequest = { targetMenu = false }) {
+                        targets.forEach { (id, title) -> DropdownMenuItem(text = { Text(title) }, onClick = { edit("target", id); targetMenu = false }) }
+                    }
                 }
             }
-            if (row.optString("action") !in listOf("skip", "attach")) for ((key, label) in pointLabels) Field(label, row.getJSONObject("point").textValue(key), enabled = !busy, numeric = key in listOf("lat", "lng")) { text ->
-                val point = row.getJSONObject("point").copyJson().put(key, if (key in listOf("lat", "lng")) text.replace(',', '.').toDoubleOrNull() ?: JSONObject.NULL else text)
-                edit("point", point)
+            TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть сведения" else "Сведения и правки") }
+            if (expanded) {
+                Text(row.optString("source"), style = MaterialTheme.typography.bodySmall)
+                if (row.optString("action") !in listOf("skip", "attach")) for ((key, label) in pointLabels) {
+                    var text by rememberSaveable(plan.optString("id"), index, key) { mutableStateOf(point.textValue(key)) }
+                    Field(label, text, enabled = !busy, numeric = key in listOf("lat", "lng")) { value ->
+                        text = value
+                        val edited = row.getJSONObject("point").copyJson().put(key, if (key in listOf("lat", "lng")) value.replace(',', '.').toDoubleOrNull() ?: JSONObject.NULL else value)
+                        edit("point", edited)
+                    }
+                }
+                val files = row.optJSONArray("files") ?: JSONArray()
+                for (i in 0 until files.length()) Text(plan.getJSONObject("files").getJSONObject(files.getString(i)).optString("name"), style = MaterialTheme.typography.bodySmall)
             }
-            val files = row.optJSONArray("files") ?: JSONArray()
-            for (i in 0 until files.length()) Text(plan.getJSONObject("files").getJSONObject(files.getString(i)).optString("name"), style = MaterialTheme.typography.bodySmall)
         } }
     }
-    Button(onClick = vm::applyImport, enabled = !busy) { Text("Подтвердить импорт") }
-    OutlinedButton(onClick = vm::reviewImport, enabled = !busy) { Text("Проверить дубли") }
+    val approved = rows.isNotEmpty() && rows.all { row ->
+        when (row.optString("action")) {
+            "skip" -> true
+            "attach" -> row.optString("target").isNotBlank()
+            "create", "update" -> row.getJSONObject("point").let { p -> p.opt("lat") is Number && p.opt("lng") is Number && p.optDouble("lat").isFinite() && p.optDouble("lng").isFinite() && p.optDouble("lat") in -90.0..90.0 && p.optDouble("lng") in -180.0..180.0 } && (row.optString("action") == "create" || row.optString("target").isNotBlank())
+            else -> false
+        }
+    }
+    Button(onClick = vm::applyImport, enabled = !busy && approved, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить импорт") }
+    OutlinedButton(onClick = vm::reviewImport, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Проверить дубли") }
     TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("Отменить импорт") }
 }

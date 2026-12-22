@@ -6,7 +6,7 @@ use crate::{
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, Request, State},
-    http::{StatusCode, header},
+    http::header,
     middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -23,12 +23,32 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState) -> Router {
+    router_with_assistant(state, Arc::new(crate::assistant::Assistant::from_env()))
+}
+pub(crate) fn router_with_assistant(
+    state: AppState,
+    ai: Arc<crate::assistant::Assistant>,
+) -> Router {
     let origins: Vec<axum::http::HeaderValue> = std::env::var("MAP_WEB_ORIGINS")
         .unwrap_or_else(|_| "http://localhost:5173".into())
         .split(',')
         .filter_map(|origin| origin.trim().parse().ok())
         .collect();
     Router::new()
+        .route("/auth/me", get(crate::accounts::me))
+        .route("/auth/logout", post(crate::accounts::logout))
+        .route(
+            "/auth/users",
+            get(crate::accounts::users).post(crate::accounts::create_user),
+        )
+        .route(
+            "/auth/users/{id}",
+            axum::routing::put(crate::accounts::set_role).delete(crate::accounts::delete_user),
+        )
+        .route(
+            "/auth/server-password",
+            axum::routing::put(crate::accounts::change_server_password),
+        )
         .route("/ai/status", get(crate::assistant::status))
         .route("/ai/chat", post(crate::assistant::chat))
         .route("/ai/import/preview", post(crate::assistant_import::preview))
@@ -64,7 +84,12 @@ pub fn router(state: AppState) -> Router {
         .route("/tilesets/remove", post(tilesets::remove_tileset))
         .layer(DefaultBodyLimit::max(64 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(state.clone(), authorize))
-        .layer(Extension(Arc::new(crate::assistant::Assistant::from_env())))
+        .route(
+            "/auth/login",
+            post(crate::accounts::login).layer(DefaultBodyLimit::max(16 * 1024)),
+        )
+        .route("/ready", get(health))
+        .layer(Extension(ai))
         .layer(
             CorsLayer::new()
                 .allow_origin(origins)
@@ -79,24 +104,22 @@ pub fn router(state: AppState) -> Router {
         )
         .with_state(state)
 }
-async fn authorize(State(state): State<AppState>, request: Request, next: Next) -> Response {
-    let authorized = state.token.as_deref().is_some_and(|password| {
-        crate::auth::matches_password(
-            password,
-            request
-                .headers()
-                .get(header::AUTHORIZATION)
-                .and_then(|v| v.to_str().ok()),
-        )
-    });
-    if !authorized {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({"error": "Неверный или отсутствующий пароль сервера."})),
-        )
-            .into_response();
+async fn authorize(State(state): State<AppState>, mut request: Request, next: Next) -> Response {
+    match crate::accounts::authenticate(
+        &state,
+        request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok()),
+    )
+    .await
+    {
+        Ok(identity) => {
+            request.extensions_mut().insert(identity);
+            next.run(request).await
+        }
+        Err(error) => error.into_response(),
     }
-    next.run(request).await
 }
 async fn health(State(state): State<AppState>) -> Result<Json<Value>> {
     // ORM read also checks that the database and application schema are usable.

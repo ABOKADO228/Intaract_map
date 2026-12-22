@@ -16,6 +16,7 @@ class AssistantHistory:
     def __init__(self, path):
         self.path = Path(path)
         self.sessions = []
+        self.drafts = {}
         self.error = ""
         try:
             if self.path.exists():
@@ -30,14 +31,18 @@ class AssistantHistory:
                             raise ValueError("Invalid message")
                         if "points" in message and (not isinstance(message["points"], list) or not all(isinstance(p, dict) for p in message["points"])):
                             raise ValueError("Invalid proposals")
+                drafts = data.get("drafts", {})
+                if not isinstance(drafts, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in drafts.items()):
+                    raise ValueError("Invalid drafts")
                 self.sessions = data["sessions"]
+                self.drafts = drafts
         except (OSError, ValueError, TypeError, AttributeError):
             self.error = "Не удалось прочитать историю. Файл сохранён без изменений. Можно очистить историю целиком."
 
     def get(self, session_id):
         return next((s for s in self.sessions if s["id"] == session_id), None)
 
-    def _commit(self, sessions, *, reset=False):
+    def _commit(self, sessions, *, reset=False, drafts=None):
         if self.error and not reset:
             raise HistoryError(self.error)
         temporary = None
@@ -45,7 +50,7 @@ class AssistantHistory:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, prefix="assistant-history-", suffix=".tmp", delete=False) as handle:
                 temporary = Path(handle.name)
-                json.dump({"version": 1, "sessions": sessions}, handle, ensure_ascii=False)
+                json.dump({"version": 1, "sessions": sessions, "drafts": self.drafts if drafts is None else drafts}, handle, ensure_ascii=False)
                 handle.flush()
                 os.fsync(handle.fileno())
             os.replace(temporary, self.path)
@@ -58,7 +63,23 @@ class AssistantHistory:
                 except OSError:
                     pass
         self.sessions = sessions
+        if drafts is not None:
+            self.drafts = drafts
         self.error = ""
+
+    def draft(self, session_id):
+        return self.drafts.get(session_id or "__new__", "")
+
+    def set_draft(self, session_id, text):
+        key = session_id or "__new__"
+        if self.drafts.get(key, "") == text:
+            return
+        drafts = dict(self.drafts)
+        if text:
+            drafts[key] = text
+        else:
+            drafts.pop(key, None)
+        self._commit(self.sessions, drafts=drafts)
 
     def append(self, session_id, prompt, mode, reply):
         sessions = copy.deepcopy(self.sessions)
@@ -73,23 +94,32 @@ class AssistantHistory:
              "points": copy.deepcopy(reply["points"]), "demo": bool(reply["demo"]), "applied": False},
         ])
         session["updated_at"] = now
-        self._commit(sessions)
+        drafts = dict(self.drafts)
+        drafts.pop(session_id or "__new__", None)
+        self._commit(sessions, drafts=drafts)
         return session["id"]
 
-    def mark_applied(self, session_id, count):
+    def mark_applied(self, session_id, count, message_index=None):
         sessions = copy.deepcopy(self.sessions)
         session = next((s for s in sessions if s["id"] == session_id), None)
         if session and session["messages"]:
-            message = session["messages"][-1]
+            index = len(session["messages"]) - 1 if message_index is None else message_index
+            if not isinstance(index, int) or not 0 <= index < len(session["messages"]):
+                raise HistoryError("Предложение не найдено в истории.")
+            message = session["messages"][index]
+            if message["role"] != "assistant" or message.get("applied"):
+                raise HistoryError("Предложение уже применено или недоступно.")
             message["applied"] = True
             message["content"] += f"\nДобавлено точек: {count}. Дубликаты пропущены."
             self._commit(sessions)
 
     def delete(self, session_id):
-        self._commit([s for s in self.sessions if s["id"] != session_id])
+        drafts = dict(self.drafts)
+        drafts.pop(session_id, None)
+        self._commit([s for s in self.sessions if s["id"] != session_id], drafts=drafts)
 
     def clear(self):
-        self._commit([], reset=True)
+        self._commit([], reset=True, drafts={})
 
     def context(self, session_id):
         session = self.get(session_id)

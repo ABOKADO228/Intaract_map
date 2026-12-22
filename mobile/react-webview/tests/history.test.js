@@ -49,3 +49,30 @@ test('corrupted or unavailable storage produces explicit errors without overwrit
     clearHistory(disk);
     assert.deepEqual(readHistory(disk), []);
 });
+
+
+test('server histories are isolated and legacy history belongs only to its first server', () => {
+    const disk = storage();
+    const legacy = appendExchange([], null, 'Старая переписка', 'create', reply);
+    writeHistory(disk, legacy.sessions);
+    assert.equal(readHistory(disk, 'https://one.example/').length, 1);
+    assert.deepEqual(readHistory(disk, 'https://two.example'), []);
+    writeHistory(disk, legacy.sessions, 'https://one.example');
+    const second = appendExchange([], null, 'Второй сервер', 'analyze', reply);
+    writeHistory(disk, second.sessions, 'https://two.example');
+    clearHistory(disk, 'https://one.example');
+    assert.deepEqual(readHistory(disk, 'https://one.example'), []);
+    assert.equal(readHistory(disk, 'https://two.example')[0].title, 'Второй сервер');
+    assert.equal(readHistory(disk)[0].title, 'Старая переписка');
+});
+
+test('applying or dismissing an earlier proposal changes only that exact message', () => {
+    let result = appendExchange([], null, 'Первое предложение', 'create', reply);
+    result = appendExchange(result.sessions, result.sessionId, 'Уточнение', 'analyze', { answer: 'Уточняю', points: [], demo: false });
+    const applied = markApplied(result.sessions, result.sessionId, 1, 1);
+    assert.equal(applied[0].messages[1].applied, true);
+    assert.equal(applied[0].messages[3].applied, false);
+    const dismissed = dismissProposal(result.sessions, result.sessionId, 1);
+    assert.equal(dismissed[0].messages[1].dismissed, true);
+    assert.equal(dismissed[0].messages[3].dismissed, undefined);
+});

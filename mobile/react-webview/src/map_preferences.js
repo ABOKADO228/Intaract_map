@@ -17,13 +17,15 @@ export function readMapSettings(storage, serverUrl) {
     if (!raw) return defaults;
     const saved = JSON.parse(raw);
     return { serverUrl: normalizeServerUrl(saved.serverUrl), rememberKeys: saved.rememberKeys === true,
-        serverToken: saved.rememberKeys === true && typeof saved.serverToken === 'string' ? saved.serverToken : '' };
+        serverToken: saved.rememberKeys === true && typeof saved.serverToken === 'string' ? saved.serverToken : '',
+        ...(saved.rememberKeys === true && saved.serverToken?.startsWith('session.') && saved.user ? { user: saved.user } : {}) };
 }
 
 export function saveMapSettings(storage, settings) {
     const remembered = Boolean(settings.rememberKeys);
     const data = { serverUrl: normalizeServerUrl(settings.serverUrl), rememberKeys: remembered,
-        serverToken: remembered ? settings.serverToken.trim() : '' };
+        serverToken: remembered ? settings.serverToken.trim() : '',
+        ...(remembered && settings.serverToken?.startsWith('session.') && settings.user ? { user: settings.user } : {}) };
     try { storage.setItem(SETTINGS_KEY, JSON.stringify(data)); }
     catch { throw new Error('Не удалось сохранить настройки на устройстве. Проверьте доступность хранилища.'); }
 }

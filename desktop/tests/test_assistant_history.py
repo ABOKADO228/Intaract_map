@@ -72,3 +72,17 @@ class AssistantHistoryTest(unittest.TestCase):
         self.assertEqual(len(store.get(session_id)["messages"]), 30)
         self.assertEqual(context[-1]["role"], "assistant")
         self.assertEqual(json.loads(context[-1]["content"])["points"][0]["id"], "draft")
+
+    def test_per_session_drafts_survive_restart_and_failed_write(self):
+        store = AssistantHistory(self.path)
+        session_id = store.append(None, "Вопрос", "analyze", self.reply)
+        store.set_draft(session_id, "Незаконченный вопрос")
+        store.set_draft(None, "Новый разговор")
+        restored = AssistantHistory(self.path)
+        self.assertEqual(restored.draft(session_id), "Незаконченный вопрос")
+        self.assertEqual(restored.draft(None), "Новый разговор")
+        before = self.path.read_bytes()
+        with patch("assistant_history.os.replace", side_effect=OSError("disk error")), self.assertRaises(HistoryError):
+            restored.set_draft(session_id, "Нельзя потерять прежний")
+        self.assertEqual(self.path.read_bytes(), before)
+        self.assertEqual(restored.draft(session_id), "Незаконченный вопрос")

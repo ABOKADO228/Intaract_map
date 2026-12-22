@@ -232,11 +232,11 @@ except ImportError as exc:
     print("Make sure PyQt5 and PyQtWebEngine are installed in your virtual environment!")
     sys.exit(1)
 
-from config import DATA_DIR, RESOURCES_DIR, CLIENT_SETTINGS  # noqa: E402
-from client_settings import server_cache_dir  # noqa: E402
-from settings_dialog import SettingsDialog  # noqa: E402
+from config import DATA_DIR, RESOURCES_DIR, CLIENT_SETTINGS, SETTINGS_PATH  # noqa: E402
+from client_settings import server_cache_dir, save_settings  # noqa: E402
+from accounts_ui import LoginDialog  # noqa: E402
 from data_manager import DataManager  # noqa: E402
-from api_client import ApiClient, ApiError  # noqa: E402
+from api_client import ApiError  # noqa: E402
 from map_app import MapApp  # noqa: E402
 
 
@@ -260,22 +260,28 @@ def main():
     app.setWindowIcon(QIcon(str(Path(RESOURCES_DIR) / "assets" / "ico.ico")))
     settings = dict(CLIENT_SETTINGS)
     while True:
+        from PyQt5.QtWidgets import QDialog
+        dialog = LoginDialog(settings)
+        if dialog.exec_() != QDialog.Accepted:
+            return 0
+        settings = dialog.settings
         try:
             from offline_api import OfflineApi
             directory = server_cache_dir(DATA_DIR, settings["server_url"])
-            api = OfflineApi(ApiClient(settings["server_url"], token=settings["server_token"]), directory)
+            api = OfflineApi(dialog.api, directory)
             data_manager = DataManager(directory, api=api)
             window = MapApp(data_manager, settings=settings)
-            break
         except ApiError as exc:
-            from PyQt5.QtWidgets import QDialog
-            dialog = SettingsDialog(settings)
-            dialog.status.setText(str(exc) + "\nУкажите другой адрес или токен и сохраните настройки для повторного подключения.")
-            if dialog.exec_() != QDialog.Accepted:
-                return 1
-            settings = dialog.settings
-    window.show()
-    return app.exec_()
+            from PyQt5.QtWidgets import QMessageBox
+            QMessageBox.warning(None, "Не удалось открыть карту", str(exc))
+            continue
+        window.show()
+        result = app.exec_()
+        if not window.relogin:
+            return result
+        settings["server_token"] = ""
+        save_settings(SETTINGS_PATH, settings)
+        window.deleteLater()
 
 
 if __name__ == "__main__":

@@ -2,6 +2,22 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createApi } from '../src/api.js';
 
+test('session tokens use Bearer for role changes and deletion; revoked session is identified', async () => {
+    const calls = [];
+    const api = createApi('https://map.example', 'session.example', async (url, options) => {
+        calls.push({ url, ...options });
+        return { ok: true, json: async () => ({ ok: true }) };
+    });
+    await api('/auth/users/u', { role: 'admin' }, 'PUT');
+    await api('/auth/users/u', undefined, 'DELETE');
+    assert.equal(calls[0].headers.Authorization, 'Bearer session.example');
+    assert.equal(calls[0].method, 'PUT');
+    assert.equal(calls[1].method, 'DELETE');
+    assert.equal(calls[1].body, undefined);
+    const revoked = createApi('https://map.example', 'session.example', async () => ({ status: 401 }));
+    await assert.rejects(revoked('/auth/me'), e => e.status === 401 && /Сессия завершена/.test(e.message));
+});
+
 test('assistant request uses map server token and expected payload', async () => {
     const calls = [];
     const request = createApi('https://map.example/api/', 'map-token', async (...args) => {

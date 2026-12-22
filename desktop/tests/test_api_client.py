@@ -13,6 +13,24 @@ from data_manager import DataManager
 
 
 class ApiClientTest(unittest.TestCase):
+    def test_login_exchanges_credentials_for_session_and_expiry_is_distinct_from_network_error(self):
+        response = Mock(ok=True, status_code=200)
+        response.json.return_value = {"token": "session.example", "user": {"id": "u", "role": "worker"}}
+        api = ApiClient("https://map.example", token="")
+        with patch("api_client.requests.request", return_value=response) as request:
+            api.login("user", "worker", "user password")
+            self.assertEqual(request.call_args.kwargs["json"], {"mode": "user", "login": "worker", "password": "user password"})
+            api.list_points()
+            self.assertEqual(request.call_args.kwargs["headers"]["Authorization"], "Bearer session.example")
+        with patch("api_client.requests.request", side_effect=requests.ConnectionError):
+            with self.assertRaises(ApiError):
+                api.list_points()
+        self.assertFalse(api.auth_failed)
+        with patch("api_client.requests.request", return_value=Mock(status_code=401)):
+            with self.assertRaisesRegex(ApiError, "Сессия завершена"):
+                api.list_points()
+        self.assertTrue(api.auth_failed)
+
     def test_successful_http_response_with_invalid_json_is_an_explicit_api_error(self):
         response = Mock(ok=True,status_code=200)
         response.json.side_effect = ValueError('bad JSON')

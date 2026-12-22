@@ -29,5 +29,5 @@ ENV MAP_SERVER_BIND=0.0.0.0:8080
 EXPOSE 8080
 STOPSIGNAL SIGINT
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD curl --fail --silent --show-error --max-time 4 --user "map:${MAP_SERVER_PASSWORD:-$MAP_API_TOKEN}" http://127.0.0.1:8080/health > /dev/null || exit 1
+    CMD curl --fail --silent --show-error --max-time 4 http://127.0.0.1:8080/ready > /dev/null || exit 1
 ENTRYPOINT ["/usr/local/bin/intaract-map-server"]

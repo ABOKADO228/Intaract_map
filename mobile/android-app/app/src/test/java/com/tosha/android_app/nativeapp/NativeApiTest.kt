@@ -8,6 +8,22 @@ import java.util.Base64
 import kotlin.concurrent.thread
 
 class NativeApiTest {
+    @Test fun sessionsUseBearerAndExplicitMethods() {
+        server { base, lines ->
+            NativeApi(base, "session.example").request("/auth/users/u", JSONObject().put("role", "admin"), "PUT")
+            assertEquals("PUT /auth/users/u HTTP/1.1", lines.first())
+            assertTrue(lines.any { it == "Authorization: Bearer session.example" })
+            assertEquals("admin", JSONObject(lines.last()).getString("role"))
+        }
+        server { base, lines ->
+            NativeApi(base, "session.example").request("/auth/users/u", method = "DELETE")
+            assertEquals("DELETE /auth/users/u HTTP/1.1", lines.first())
+        }
+        server("401 Unauthorized") { base, _ ->
+            try { NativeApi(base, "session.revoked").request("/auth/me"); fail("Revoked session accepted") }
+            catch (e: NativeAuthException) { assertEquals("session.revoked", e.token) }
+        }
+    }
     private fun server(status: String = "200 OK", body: String = "{\"status\":\"ok\"}", headers: String = "", test: (String, MutableList<String>) -> Unit) {
         ServerSocket(0).use { socket ->
             socket.soTimeout = 5000

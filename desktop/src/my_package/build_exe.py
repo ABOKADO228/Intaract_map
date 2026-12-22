@@ -148,6 +148,7 @@ HIDDEN_IMPORTS: list[str] = [
     "measurement_import",
     "point_utils",
     "map_app",
+    "accounts_ui",
     "download_thread",
     "tile_manager",
     "dialog",

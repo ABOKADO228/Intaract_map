@@ -14,6 +14,9 @@ pub async fn migrate(db: &DatabaseConnection) -> std::result::Result<(), DbErr> 
             .register(tile::Entity)
             .register(tileset::Entity)
             .register(crate::entities::sync_receipt::Entity)
+            .register(crate::entities::account::Entity)
+            .register(crate::entities::session::Entity)
+            .register(crate::entities::server_auth::Entity)
             .sync(&tx)
             .await;
         match result {

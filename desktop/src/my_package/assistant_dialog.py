@@ -1,9 +1,11 @@
 """Native assistant UI; all network operations run outside the GUI thread."""
+import copy
 from pathlib import Path
-from PyQt5.QtCore import QThread, pyqtSignal
+from PyQt5.QtCore import QThread, QTimer, pyqtSignal
 from PyQt5.QtWidgets import (
     QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QMessageBox, QTabWidget, QWidget, QFrame, QHeaderView, QFileDialog,
+    QStackedWidget, QScrollArea,
 )
 from api_client import ApiError
 from assistant_history import AssistantHistory, HistoryError
@@ -41,17 +43,26 @@ class AssistantDialog(QDialog):
         self.history = AssistantHistory(history_path or DATA_DIR / "assistant_history.json")
         self.session_id = None
         self.pending_exchange = None
+        self.rendered_session_id = None
+        self.session_imports = {}
+        self.proposal_message_index = None
+        self.pending_application = None
+        self.queued_attachments = None
+        self.loading_draft = False
+        self.draft_timer = QTimer(self)
+        self.draft_timer.setSingleShot(True)
+        self.draft_timer.timeout.connect(self.save_draft)
         self.setWindowTitle("Помощник карты")
         self.resize(760, 740)
         self.setMinimumSize(620, 560)
         self.setStyleSheet("""
             QDialog { background: #ffffff; color: #263e34; font-family: 'Segoe UI'; font-size: 13px; }
-            QLabel { color: #718577; }
+            QLabel { color: #536a5d; }
             QLabel#heading { color: #244c3c; font-size: 22px; font-weight: 600; }
-            QLabel#status { color: #69937c; font-size: 11px; }
-            QLabel#note { color: #8d9d90; font-size: 11px; }
+            QLabel#status { color: #50745f; font-size: 12px; }
+            QLabel#note { color: #63776a; font-size: 12px; }
             QTabWidget::pane { border: 0; border-top: 1px solid #e8eee8; top: -1px; }
-            QTabBar::tab { background: transparent; padding: 12px 25px; color: #8a9b8e; border-bottom: 2px solid transparent; }
+            QTabBar::tab { background: transparent; padding: 12px 25px; color: #63776a; border-bottom: 2px solid transparent; }
             QTabBar::tab:selected { color: #28715b; border-bottom: 2px solid #28715b; }
             QPushButton { border: 1px solid #e0e9df; border-radius: 9px; padding: 9px 16px; background: #f7faf6; color: #50775b; }
             QPushButton:hover { background: #edf5eb; border-color: #b7d2ba; }
@@ -104,6 +115,12 @@ class AssistantDialog(QDialog):
         chat = QVBoxLayout(chat_page)
         chat.setContentsMargins(0, 16, 0, 0)
         chat.setSpacing(10)
+        self.chat_content = QStackedWidget()
+        transcript_page = QWidget()
+        transcript = QVBoxLayout(transcript_page)
+        transcript.setContentsMargins(0, 0, 0, 0)
+        self.chat_content.addWidget(transcript_page)
+        chat.addWidget(self.chat_content, 1)
         self.welcome = QWidget()
         welcome_layout = QVBoxLayout(self.welcome)
         welcome_layout.setContentsMargins(0, 8, 0, 8)
@@ -119,67 +136,89 @@ class AssistantDialog(QDialog):
         examples.addWidget(self.analyze_example)
         examples.addWidget(self.create_example)
         welcome_layout.addLayout(examples)
-        chat.addWidget(self.welcome)
+        transcript.addWidget(self.welcome)
         self.answer = QPlainTextEdit()
         self.answer.setObjectName("transcript")
         self.answer.setReadOnly(True)
         self.answer.setPlaceholderText("Здесь появится ответ помощника")
-        chat.addWidget(self.answer, 1)
+        self.answer.setMinimumHeight(60)
+        transcript.addWidget(self.answer, 1)
 
         self.proposal_box = QFrame()
         self.proposal_box.setObjectName("proposal")
         proposal_layout = QVBoxLayout(self.proposal_box)
-        proposal_layout.addWidget(QLabel("✓  Проверьте точки перед добавлением"))
+        proposal_heading = QHBoxLayout()
+        proposal_heading.addWidget(QLabel("Проверьте точки"))
+        self.proposal_messages = QComboBox()
+        self.proposal_messages.setAccessibleName("Предложение из переписки")
+        self.proposal_messages.setMinimumContentsLength(12)
+        self.proposal_messages.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.proposal_messages.currentIndexChanged.connect(self.select_proposal)
+        proposal_heading.addWidget(self.proposal_messages, 1)
+        proposal_layout.addLayout(proposal_heading)
+        self.proposal_details = QPushButton("Показать")
+        self.proposal_details.setAccessibleName("Посмотреть точки")
+        self.proposal_details.setObjectName("quiet")
+        self.proposal_details.setCheckable(True)
+        self.proposal_details.toggled.connect(self.toggle_proposal_details)
+        proposal_heading.addWidget(self.proposal_details)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Название", "Широта", "Долгота", "Глубина", "Фильтры", "Дебит", "Комментарий"])
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
         self.table.setMaximumHeight(150)
+        self.table.setMinimumHeight(70)
         self.table.verticalHeader().hide()
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         proposal_layout.addWidget(self.table)
+        self.table.hide()
         self.apply = QPushButton("Добавить на карту")
         self.apply.setObjectName("primary")
         self.apply.setEnabled(False)
         self.apply.clicked.connect(self.save_points)
         proposal_layout.addWidget(self.apply)
         self.proposal_box.hide()
-        chat.addWidget(self.proposal_box)
+        transcript.addWidget(self.proposal_box)
         self.import_review = ImportReview(self)
         self.import_review.apply_requested.connect(self.apply_import)
         self.import_review.refresh_requested.connect(lambda: self.preview_import(repeat=True))
         self.import_review.cancel_requested.connect(self.cancel_import)
-        chat.addWidget(self.import_review, 2)
-        attachments = QHBoxLayout()
-        self.attach_files = QPushButton("Прикрепить файлы или архив")
-        self.attach_files.clicked.connect(self.choose_files)
-        attachments.addWidget(self.attach_files)
-        self.attachment_label = QLabel("")
-        self.attachment_label.setWordWrap(True)
-        attachments.addWidget(self.attachment_label, 1)
-        self.remove_files = QPushButton("Убрать файлы")
-        self.remove_files.clicked.connect(self.cancel_import)
-        attachments.addWidget(self.remove_files)
-        chat.addLayout(attachments)
+        self.chat_content.addWidget(self.import_review)
+        self.chat_content.setCurrentIndex(0)
+        tools = QHBoxLayout()
         self.mode = QComboBox()
         self.mode.addItem("Анализ данных", "analyze")
         self.mode.addItem("Добавить точки", "create")
         self.mode.setMaximumWidth(210)
-        chat.addWidget(self.mode)
+        tools.addWidget(self.mode)
+        self.attach_files = QPushButton("Прикрепить файлы")
+        self.attach_files.setToolTip("CAR/GIS/LAS/GDDF, ZIP/RAR/7Z · до 100 файлов / 24 MiB")
+        self.attach_files.clicked.connect(self.choose_files)
+        tools.addWidget(self.attach_files)
+        tools.addStretch()
+        chat.addLayout(tools)
+        self.attachments = QWidget()
+        attachments = QHBoxLayout(self.attachments)
+        attachments.setContentsMargins(0, 0, 0, 0)
+        self.attachment_label = QLabel("")
+        self.attachment_label.setWordWrap(True)
+        self.attachment_label.setMaximumHeight(36)
+        attachments.addWidget(self.attachment_label, 1)
+        self.remove_files = QPushButton("Убрать файлы")
+        self.remove_files.clicked.connect(self.cancel_import)
+        attachments.addWidget(self.remove_files)
+        self.attachments.hide()
+        chat.addWidget(self.attachments)
         composer = QHBoxLayout()
         self.prompt = QPlainTextEdit()
         self.prompt.setAccessibleName("Сообщение")
         self.prompt.setPlaceholderText("Что хотите узнать о скважинах?")
-        self.prompt.setFixedHeight(85)
+        self.prompt.setFixedHeight(72)
         composer.addWidget(self.prompt, 1)
         self.send = QPushButton("Отправить ↑")
         self.send.setObjectName("primary")
         self.send.clicked.connect(self.ask)
         composer.addWidget(self.send)
         chat.addLayout(composer)
-        caption = QLabel("CAR/GIS/LAS/GDDF и ZIP/RAR/7Z · до 100 точек / 24 MiB. С ключом ИИ текст выбранных замеров передаётся провайдеру.")
-        caption.setWordWrap(True)
-        caption.setObjectName("note")
-        chat.addWidget(caption)
 
         history_layout = QVBoxLayout(history_page)
         history_layout.setContentsMargins(0, 24, 0, 0)
@@ -203,12 +242,20 @@ class AssistantDialog(QDialog):
         history_note.setObjectName("note")
         history_layout.addWidget(history_note)
 
-        settings = QVBoxLayout(settings_page)
+        settings_host = QVBoxLayout(settings_page)
+        settings_host.setContentsMargins(0, 0, 0, 0)
+        settings_scroll = QScrollArea()
+        settings_scroll.setWidgetResizable(True)
+        settings_scroll.setFrameShape(QFrame.NoFrame)
+        settings_host.addWidget(settings_scroll)
+        settings_content = QWidget()
+        settings_scroll.setWidget(settings_content)
+        settings = QVBoxLayout(settings_content)
         settings.setContentsMargins(0, 24, 0, 0)
         settings_title = QLabel("Настройки помощника")
         settings_title.setStyleSheet("font-size: 20px; color: #315440; font-weight: 600;")
         settings.addWidget(settings_title)
-        settings.addWidget(QLabel("Подключите ИИ своим ключом или пользуйтесь демоверсией."))
+        settings.addWidget(QLabel("Подключите ИИ своим API-ключом."))
         settings.addSpacing(14)
         settings.addWidget(QLabel("API-ключ"))
         self.api_key = QLineEdit()
@@ -223,7 +270,7 @@ class AssistantDialog(QDialog):
         self.provider.setObjectName("note")
         self.provider.setWordWrap(True)
         settings.addWidget(self.provider)
-        settings_note = QLabel("Пустой ключ включает деморежим. Ключ хранится только до закрытия помощника.")
+        settings_note = QLabel("Для запросов и разбора файлов нужны ключ и модель ИИ. Ключ хранится только до закрытия помощника.")
         settings_note.setObjectName("note")
         settings_note.setWordWrap(True)
         settings.addWidget(settings_note)
@@ -232,35 +279,42 @@ class AssistantDialog(QDialog):
         done.setObjectName("primary")
         done.clicked.connect(self.finish_settings)
         settings.addWidget(done)
-        disclosure = QLabel("Ключ передаётся через сервер карты провайдеру. Запрос, переписка и выборка данных используются для ответа. Выбранные файлы разбираются сервером карты; с ключом ИИ текст замеров и уточнение передаются провайдеру. Без ключа работает локальный разбор.")
+        disclosure = QLabel("Ключ передаётся через сервер карты провайдеру ИИ. Для ответа используются запрос, переписка и выборка данных карты; при импорте — текст выбранных замеров и уточнение. Точки добавляются только после вашего подтверждения.")
         disclosure.setObjectName("note")
         disclosure.setWordWrap(True)
         settings.addWidget(disclosure)
         self.mode.currentIndexChanged.connect(self.change_mode)
-        self.prompt.textChanged.connect(self.clear_proposals)
+        self.prompt.textChanged.connect(self.draft_changed)
         self.api_key.textChanged.connect(self.credentials_changed)
         self.model.textChanged.connect(self.credentials_changed)
         self.sessions.currentIndexChanged.connect(self.select_session)
         self.refresh_sessions()
+        self.load_draft()
         if self.history.error:
             self.answer.setPlainText(self.history.error)
         self.start_request(self.api.ai_status, self.show_status)
 
     def use_example(self, create):
         self.mode.setCurrentIndex(1 if create else 0)
-        self.prompt.setPlainText(("Добавь скважину «Новая» в точке 59.93, 30.34, глубина 120 м." if self.api_key.text().strip() else "Скважина 1;59.93;30.34;120") if create else "Сделай сводку по скважинам и укажи, каких данных не хватает.")
+        self.prompt.setPlainText("Добавь скважину «Новая» в точке 59.93, 30.34, глубина 120 м." if create else "Сделай сводку по скважинам и укажи, каких данных не хватает.")
         self.prompt.setFocus()
 
     def change_mode(self):
-        self.clear_proposals()
-        self.prompt.setPlaceholderText("Что хотите узнать о скважинах?" if self.mode.currentData() == "analyze" else "Название, координаты и данные скважины. Демо: Скважина 1;59.93;30.34;120")
+        self.prompt.setPlaceholderText("Что хотите узнать о скважинах?" if self.mode.currentData() == "analyze" else "Опишите точки: название, координаты и данные скважины")
 
     def finish_settings(self):
-        if self.api_key.text().strip() and not self.model.text().strip():
-            self.model.setFocus()
-            self.status.setText("Укажите модель ИИ.")
+        if self.credentials() is None:
             return
         self.tabs.setCurrentIndex(0)
+
+    def credentials(self):
+        key, model = self.api_key.text().strip(), self.model.text().strip()
+        if not key or not model:
+            self.status.setText("Укажите API-ключ ИИ." if not key else "Укажите модель ИИ.")
+            self.tabs.setCurrentIndex(2)
+            (self.api_key if not key else self.model).setFocus()
+            return None
+        return key, model
 
     def refresh_sessions(self):
         self.sessions.blockSignals(True)
@@ -276,14 +330,55 @@ class AssistantDialog(QDialog):
         self.select_session()
 
     def select_session(self):
+        target = self.sessions.currentData()
+        if target == self.session_id:
+            self.tabs.setCurrentIndex(0)
+            return
+        if self.worker is not None or not self.save_draft():
+            self.refresh_sessions()
+            return
+        self.session_imports[self.session_id] = {
+            "paths": list(self.attachment_paths), "plan": copy.deepcopy(self.import_review.plan),
+            "prompt": self.import_prompt, "mode": self.mode.currentData(),
+        }
         self.cancel_import()
-        self.session_id = self.sessions.currentData()
-        self.prompt.clear()
+        self.session_id = target
+        self.load_draft()
         self.render_session()
+        state = self.session_imports.get(target)
+        if state:
+            self.set_attachments(state["paths"])
+            self.import_prompt = state["prompt"]
+            self.mode.setCurrentIndex(max(0, self.mode.findData(state["mode"])))
+            if state["plan"]:
+                self.show_import_plan(state["plan"])
         self.tabs.setCurrentIndex(0)
         self.busy(self.worker is not None)
 
+    def draft_changed(self):
+        if not self.loading_draft:
+            self.draft_timer.start(300)
+
+    def save_draft(self):
+        self.draft_timer.stop()
+        try:
+            self.history.set_draft(self.session_id, self.prompt.toPlainText())
+        except HistoryError as error:
+            self.status.setText(str(error))
+            return False
+        return True
+
+    def load_draft(self):
+        self.draft_timer.stop()
+        self.loading_draft = True
+        self.prompt.setPlainText(self.history.draft(self.session_id))
+        self.loading_draft = False
+
     def render_session(self):
+        bar = self.answer.verticalScrollBar()
+        position = bar.value()
+        follow = self.rendered_session_id != self.session_id or position >= bar.maximum() - 4
+        self.rendered_session_id = self.session_id
         self.clear_proposals()
         session = self.history.get(self.session_id)
         self.welcome.setVisible(session is None)
@@ -291,13 +386,40 @@ class AssistantDialog(QDialog):
             self.answer.clear()
             return
         self.answer.setPlainText("\n\n".join(("Вы: " if m["role"] == "user" else "Помощник: ") + m["content"] for m in session["messages"]))
-        self.answer.moveCursor(self.answer.textCursor().End)
+        if follow:
+            self.answer.moveCursor(self.answer.textCursor().End)
+        else:
+            bar.setValue(position)
         if session["messages"]:
             last = session["messages"][-1]
             if last.get("mode") in {"create", "analyze"}:
                 self.mode.setCurrentIndex(1 if last["mode"] == "create" else 0)
-            if last["role"] == "assistant" and not last.get("applied"):
-                self.show_proposals(last.get("points", []))
+        self.refresh_proposals()
+
+    def refresh_proposals(self):
+        session = self.history.get(self.session_id)
+        preferred = self.proposal_message_index
+        self.proposal_messages.blockSignals(True)
+        self.proposal_messages.clear()
+        if session:
+            for index, message in enumerate(session["messages"]):
+                if message["role"] == "assistant" and message.get("points") and not message.get("applied"):
+                    title = f"Ответ {index // 2 + 1} · точек: {len(message['points'])}"
+                    self.proposal_messages.addItem(title, index)
+        selected = self.proposal_messages.findData(preferred)
+        self.proposal_messages.setCurrentIndex(selected if selected >= 0 else self.proposal_messages.count() - 1)
+        self.proposal_messages.blockSignals(False)
+        self.proposal_messages.setVisible(self.proposal_messages.count() > 0)
+        self.select_proposal()
+
+    def select_proposal(self):
+        index = self.proposal_messages.currentData()
+        session = self.history.get(self.session_id)
+        if session is None or index is None:
+            self.clear_proposals()
+            return
+        self.proposal_messages.setToolTip(session["messages"][index]["content"])
+        self.show_proposals(session["messages"][index]["points"], index)
 
     def remove_session(self):
         if self.session_id is None or QMessageBox.question(self, "Удалить сессию", "Удалить выбранную сессию без возможности восстановления? Точки карты сохранятся.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -310,17 +432,24 @@ class AssistantDialog(QDialog):
         self.change_history(self.history.clear)
 
     def change_history(self, operation):
+        self.draft_timer.stop()
         try:
             operation()
         except HistoryError as error:
             self.answer.appendPlainText(str(error))
             return
+        self.session_imports = {key: value for key, value in self.session_imports.items() if self.history.get(key)}
+        self.cancel_import()
         self.session_id = None
         self.refresh_sessions()
-        self.select_session()
+        self.load_draft()
+        self.render_session()
+        self.tabs.setCurrentIndex(0)
+        self.busy(False)
 
     def clear_proposals(self):
         self.proposals = []
+        self.proposal_message_index = None
         self.table.setRowCount(0)
         self.proposal_box.hide()
         self.apply.setEnabled(False)
@@ -328,7 +457,7 @@ class AssistantDialog(QDialog):
     def busy(self, value):
         for widget in (self.attach_files, self.remove_files, self.import_review):
             widget.setEnabled(not value)
-        for widget in (self.send, self.mode, self.prompt, self.close_button, self.api_key, self.model, self.sessions, self.new_session, self.analyze_example, self.create_example):
+        for widget in (self.send, self.mode, self.prompt, self.close_button, self.api_key, self.model, self.sessions, self.new_session, self.analyze_example, self.create_example, self.proposal_messages):
             widget.setEnabled(not value)
         self.send.setEnabled(not value and not self.history.error)
         self.delete_session.setEnabled(not value and self.session_id is not None)
@@ -346,74 +475,100 @@ class AssistantDialog(QDialog):
         self.worker.start()
 
     def show_error(self, message):
-        self.render_session()
-        self.clear_proposals()
-        self.answer.appendPlainText(message)
+        if self.import_review.plan is None:
+            self.refresh_proposals()
+        self.status.setText(message)
 
     def request_finished(self):
         self.worker.deleteLater()
         self.worker = None
         self.busy(False)
+        if self.queued_attachments is not None:
+            paths, self.queued_attachments = self.queued_attachments, None
+            self.set_attachments(paths)
 
     def show_status(self, data):
         self.model.setText(data.get("model", ""))
         self.provider.setText(f"Провайдер: {data.get('provider', '')}")
-        self.status.setText("Деморежим · Можно начать без API-ключа")
+        self.credentials_changed()
 
     def credentials_changed(self):
-        self.clear_proposals()
-        self.status.setText("ИИ включён" if self.api_key.text().strip() else "Деморежим · Можно начать без API-ключа")
+        self.status.setText("ИИ подключён" if self.api_key.text().strip() and self.model.text().strip() else "Подключите ИИ в настройках")
 
     def ask(self):
+        if self.worker is not None:
+            return
         if self.attachment_paths:
             self.preview_import()
             return
         prompt = self.prompt.toPlainText().strip()
         if not prompt:
-            self.answer.setPlainText("Введите запрос.")
+            self.status.setText("Введите запрос.")
+            self.prompt.setFocus()
             return
         mode = self.mode.currentData()
-        api_key = self.api_key.text().strip()
-        model = self.model.text().strip()
-        if api_key and not model:
-            self.answer.setPlainText("Укажите модель ИИ.")
-            self.tabs.setCurrentIndex(2)
-            self.model.setFocus()
+        credentials = self.credentials()
+        if credentials is None:
+            return
+        api_key, model = credentials
+        if not self.save_draft():
             return
         history = self.history.context(self.session_id)
         self.pending_exchange = (self.session_id, prompt, mode)
         self.clear_proposals()
-        self.answer.appendPlainText("Обработка запроса…")
+        self.status.setText("ИИ готовит ответ…")
         self.start_request(lambda: self.api.ai_chat(prompt, mode, api_key=api_key, model=model, history=history), self.show_reply)
 
     def choose_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "Файлы для создания точек", "", "Замеры и архивы (*.car *.gis *.las *.gddf *.zip *.rar *.7z);;Архивы (*.zip *.rar *.7z);;Все файлы (*)")
         if paths:
-            self.attachment_paths = paths
-            self.attachment_label.setText(", ".join(Path(path).name for path in paths))
-            self.import_review.clear()
-            self.clear_proposals()
-            self.mode.setCurrentIndex(1)
+            self.set_attachments(paths)
+
+    def set_attachments(self, paths):
+        if self.worker is not None:
+            self.queued_attachments = list(paths)
+            return
+        self.cancel_import()
+        self.attachment_paths = [str(path) for path in paths]
+        if not self.attachment_paths:
+            return
+        names = ", ".join(Path(path).name for path in self.attachment_paths)
+        self.attachment_label.setText(names if len(names) <= 100 else f"Файлов: {len(self.attachment_paths)} · {Path(self.attachment_paths[0]).name[:65]}…")
+        self.attachment_label.setToolTip(names)
+        self.attachments.show()
+        self.mode.setCurrentIndex(1)
+        self.tabs.setCurrentIndex(0)
 
     def cancel_import(self):
         self.attachment_paths = []
         self.attachment_label.clear()
+        self.attachments.hide()
         self.import_review.clear()
+        self.chat_content.setCurrentIndex(0)
+
+    def show_import_plan(self, plan):
+        self.import_review.show_plan(plan)
+        self.chat_content.setCurrentWidget(self.import_review)
+        self.status.setText(f"Проверьте точки перед импортом: {len(plan['rows'])}.")
+
+    def adopt_session(self, session_id):
+        if session_id != self.session_id:
+            self.session_imports.pop(self.session_id, None)
+        self.session_id = session_id
 
     def preview_import(self, repeat=False):
         if repeat and self.import_review.plan:
             plan = self.import_review.plan
-            self.start_request(lambda: self.api.ai_import_review(plan), self.import_review.show_plan)
+            self.status.setText("Проверяем дубли…")
+            self.start_request(lambda: self.api.ai_import_review(plan), self.show_import_plan)
             return
         if self.history.error:
             self.answer.appendPlainText(self.history.error)
             return
-        key, model = self.api_key.text().strip(), self.model.text().strip()
-        if key and not model:
-            self.tabs.setCurrentIndex(2)
-            self.model.setFocus()
-            self.answer.appendPlainText("Укажите модель ИИ.")
+        credentials = self.credentials()
+        if credentials is None:
             return
+        key, model = credentials
         if not repeat:
             self.import_prompt = self.prompt.toPlainText().strip()
         paths = list(self.attachment_paths)
@@ -423,13 +578,14 @@ class AssistantDialog(QDialog):
                 if self.import_prompt:
                     text += "\n" + self.import_prompt
                 try:
-                    self.session_id = self.history.append(self.session_id, text, "create", {"answer": f"Разобрано точек: {len(plan['rows'])}. Решения и содержимое файлов доступны до закрытия диалога; для продолжения позже выберите файлы заново.", "points": [], "demo": not key})
+                    self.adopt_session(self.history.append(self.session_id, text, "create", {"answer": f"ИИ подготовил точки: {len(plan['rows'])}. Проверьте и подтвердите импорт. Для продолжения после закрытия диалога выберите файлы заново.", "points": [], "demo": False}))
                     self.refresh_sessions()
                     self.render_session()
                 except HistoryError as error:
                     self.answer.appendPlainText(str(error))
             self.clear_proposals()
-            self.import_review.show_plan(plan)
+            self.show_import_plan(plan)
+        self.status.setText("ИИ разбирает файлы…")
         self.start_request(lambda: self.api.ai_import_preview(paths, prompt=self.import_prompt, api_key=key, model=model), show)
 
     def apply_import(self):
@@ -443,28 +599,33 @@ class AssistantDialog(QDialog):
         self.points_added.emit(result["points"])
         summary = import_summary(result)
         try:
-            self.session_id = self.history.append(self.session_id, "Подтверждён импорт файлов.", "create", {"answer": summary, "points": [], "demo": not self.api_key.text().strip()})
+            self.adopt_session(self.history.append(self.session_id, "Подтверждён импорт файлов.", "create", {"answer": summary, "points": [], "demo": False}))
             self.refresh_sessions()
             self.render_session()
         except HistoryError as error:
-            self.answer.appendPlainText(str(error))
-        self.answer.appendPlainText(summary)
+            self.answer.appendPlainText(summary)
+            self.status.setText(str(error))
+        else:
+            self.status.setText("Импорт завершён.")
         self.prompt.clear()
 
     def show_reply(self, data):
-        self.status.setText("Деморежим — локальная обработка." if data["demo"] else "Ответ ИИ получен.")
+        self.status.setText("Ответ ИИ получен.")
         session_id, prompt, mode = self.pending_exchange
         try:
-            self.session_id = self.history.append(session_id, prompt, mode, data)
+            self.adopt_session(self.history.append(session_id, prompt, mode, data))
             self.refresh_sessions()
             self.render_session()
         except HistoryError as error:
-            self.answer.setPlainText(data["answer"] + "\n\n" + str(error))
-        self.prompt.clear()
-        self.show_proposals(data["points"])
+            self.answer.appendPlainText(data["answer"])
+            self.status.setText(str(error))
+            return
+        self.load_draft()
+        self.refresh_proposals()
 
-    def show_proposals(self, points):
+    def show_proposals(self, points, message_index=None):
         self.proposals = points
+        self.proposal_message_index = message_index
         self.proposal_box.setVisible(bool(points))
         self.table.setRowCount(len(self.proposals))
         for row, point in enumerate(self.proposals):
@@ -472,20 +633,28 @@ class AssistantDialog(QDialog):
                 value = point.get(field)
                 self.table.setItem(row, col, QTableWidgetItem("" if value is None else str(value)))
         self.table.resizeColumnsToContents()
+        self.apply.setEnabled(self.worker is None and bool(points))
+
+    def toggle_proposal_details(self, checked):
+        self.table.setVisible(checked)
+        self.proposal_details.setText("Скрыть" if checked else "Показать")
 
     def save_points(self):
-        if self.proposals:
+        if self.proposals and self.worker is None:
             points = list(self.proposals)
+            self.pending_application = (self.session_id, self.proposal_message_index)
             self.start_request(lambda: self.api.import_points(points), self.saved)
 
     def saved(self, points):
+        session_id, message_index = self.pending_application or (self.session_id, self.proposal_message_index)
+        self.pending_application = None
         self.clear_proposals()
         self.points_added.emit(points)
-        if self.session_id is None:
+        if session_id is None or message_index is None:
             self.answer.appendPlainText(f"Добавлено точек: {len(points)}. Дубликаты пропущены.")
             return
         try:
-            self.history.mark_applied(self.session_id, len(points))
+            self.history.mark_applied(session_id, len(points), message_index)
             self.render_session()
         except HistoryError as error:
             self.answer.appendPlainText(f"Добавлено точек: {len(points)}. {error}")
@@ -493,6 +662,8 @@ class AssistantDialog(QDialog):
     def reject(self):
         # A finite timeout keeps the thread alive safely until its request ends.
         if self.worker is None:
+            if not self.save_draft():
+                return
             self.api_key.clear()
             super().reject()
 
@@ -500,5 +671,8 @@ class AssistantDialog(QDialog):
         if self.worker is not None:
             event.ignore()
         else:
+            if not self.save_draft():
+                event.ignore()
+                return
             self.api_key.clear()
             super().closeEvent(event)

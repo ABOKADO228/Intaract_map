@@ -1,3 +1,4 @@
+mod accounts;
 mod app;
 mod assistant;
 mod assistant_import;
