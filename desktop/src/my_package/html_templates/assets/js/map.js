@@ -391,6 +391,7 @@ currentMode = mode;
 if (!currentLayer) {
     refreshSavedMapLayer();
     currentLayer = IntaractOffline.createCachedTileLayer(L, onlineBasemap.url, onlineBasemap.options, {
+        cacheVersion: onlineBasemap.name === 'OpenStreetMap' ? 'native-identification-v1' : undefined,
         online: function() { return currentMode === 'online' && navigator.onLine; }
     });
     currentLayer.addTo(map);

@@ -149,6 +149,26 @@ export class BrowsingTileCache {
         return this.transaction('readwrite', ({ tiles, meta }) => { tiles.clear(); meta.put(0, 'bytes'); });
     }
 
+    // OSM can return a block image with HTTP 200. Remove the old provider's
+    // entries once after fixing native identification, preserving other tiles.
+    invalidateProviderOnce(prefix, version) {
+        return this.transaction('readwrite', ({ tiles, meta }) => {
+            const key = 'provider-version:' + prefix;
+            meta.get(key).onsuccess = event => {
+                if (event.target.result === version) return;
+                meta.get('bytes').onsuccess = size => {
+                    let bytes = size.target.result || 0;
+                    tiles.openCursor().onsuccess = next => {
+                        const cursor = next.target.result;
+                        if (!cursor) { meta.put(Math.max(0, bytes), 'bytes'); meta.put(version, key); return; }
+                        if (cursor.value.url.startsWith(prefix)) { bytes -= cursor.value.bytes; cursor.delete(); }
+                        cursor.continue();
+                    };
+                };
+            };
+        });
+    }
+
     stats() {
         return this.transaction('readonly', ({ meta, result }) => {
             meta.get('bytes').onsuccess = event => result({ bytes: event.target.result || 0, limit: this.limit });
@@ -190,7 +210,9 @@ export const browsingTileCache = new BrowsingTileCache();
 
 // Only Leaflet's visible tiles are requested. Unloaded tiles cancel pending work.
 export function createCachedTileLayer(L, url, options, { cache = browsingTileCache,
-    online = () => navigator.onLine, onStatus = () => {} } = {}) {
+    online = () => navigator.onLine, onStatus = () => {}, cacheVersion } = {}) {
+    const cacheReady = cacheVersion
+        ? cache.invalidateProviderOnce(new URL(url).origin + '/', cacheVersion).catch(() => {}) : null;
     const CachedLayer = L.TileLayer.extend({
         createTile(coords, done) {
             const tile = document.createElement('img'), controller = new AbortController();
@@ -200,7 +222,8 @@ export function createCachedTileLayer(L, url, options, { cache = browsingTileCac
                 controller.abort(); tile.onload = null; tile.onerror = null;
                 if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = null; }
             };
-            cache.load(this.getTileUrl(coords), { online: online(), signal: controller.signal }).then(result => {
+            const load = () => cache.load(this.getTileUrl(coords), { online: online(), signal: controller.signal });
+            (cacheReady ? cacheReady.then(load) : load()).then(result => {
                 if (controller.signal.aborted) return;
                 onStatus(result.source);
                 tile.onload = () => {

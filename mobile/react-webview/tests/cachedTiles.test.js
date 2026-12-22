@@ -18,6 +18,29 @@ function fixture(options = {}) {
 }
 const policy = { expiresAt: 999999, revalidate: false, allowStale: true };
 
+test('native OSM fix drops old provider tiles once, preserving other tiles and saved maps', async t => {
+    const { cache, factory } = fixture();
+    const previousFactory = globalThis.indexedDB;
+    globalThis.indexedDB = factory;
+    t.after(() => { globalThis.indexedDB = previousFactory; });
+    await saveArea('server', 'Saved', { bounds: [1, 2, 3, 4], maxZoom: 14, tiles: { '0/0/0': 'c2F2ZWQ=' }, bytes: 5 });
+    const prefix = 'https://tile.openstreetmap.org/';
+    await cache.put(prefix + '12/1/2.png', blob('blocked'), policy);
+    await cache.put('https://other.example/12/1/2.png', blob('other'), policy);
+    await Promise.all([cache.invalidateProviderOnce(prefix, 'native-v1'), cache.invalidateProviderOnce(prefix, 'native-v1')]);
+    assert.equal(await cache.get(prefix + '12/1/2.png'), undefined);
+    assert.equal((await cache.stats()).bytes, 5);
+    assert.equal(await (await cache.get('https://other.example/12/1/2.png')).blob.text(), 'other');
+    await cache.put(prefix + '12/1/2.png', blob('map'), policy);
+    const restarted = new BrowsingTileCache({ factory });
+    await restarted.invalidateProviderOnce(prefix, 'native-v1');
+    assert.equal(await (await restarted.get(prefix + '12/1/2.png')).blob.text(), 'map');
+    assert.equal((await restarted.stats()).bytes, 8);
+    const areas = await readAreas('server');
+    assert.equal(areas.length, 1);
+    assert.equal(await readTile(areas, '0/0/0'), 'c2F2ZWQ=');
+});
+
 test('only requested tiles load, persist across restart and obey HTTP freshness without credentials', async () => {
     const { cache, calls, factory } = fixture();
     assert.equal(BROWSING_CACHE_BYTES, 200 * 1048576);

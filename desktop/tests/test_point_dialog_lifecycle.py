@@ -73,6 +73,16 @@ class PointDialogLifecycleTest(unittest.TestCase):
         self.assertFalse(self.window.point_dialog_open)
         self.assertEqual(len(self.window.data_manager.current_data), 2)
 
+    def test_map_profile_identifies_native_app_and_preserves_web_storage(self):
+        profile = self.window.map_view.page().profile()
+        agent = profile.setHttpUserAgent.call_args.args[0]
+        self.assertTrue(agent.startswith("IntaractMap/"))
+        self.assertIn("https://github.com/ABOKADO228/Intaract_map", agent)
+        self.assertNotIn("Mozilla", agent)
+        self.assertNotIn("QtWebEngine", agent)
+        self.assertEqual(profile.setCachePath.call_args.args[0], str(Path(self.temp.name) / "webengine-http-native-v1"))
+        profile.setPersistentStoragePath.assert_not_called()
+
     def test_cancel_closes_form_and_exits_add_mode(self):
         self.window.add_point(59.93, 30.34)
         self.window.dialog_window.close()

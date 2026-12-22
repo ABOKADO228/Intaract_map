@@ -275,11 +275,14 @@ class MapApp(QMainWindow):
         self.map_view = QWebEngineView()
         harden_view(self.map_view)
         profile = self.map_view.page().profile()
-        user_agent = profile.httpUserAgent()
-        if " IntaractMap/" not in user_agent:
-            profile.setHttpUserAgent(
-                user_agent + " IntaractMap/1.0 (+https://github.com/ABOKADO228/Intaract_map)"
-            )
+        # This is a native app, not a website. Qt's browser UA is blocked by OSM
+        # even with an application suffix, and file:// pages have no web Referer.
+        profile.setHttpUserAgent(
+            "IntaractMap/0.0.3 (+https://github.com/ABOKADO228/Intaract_map; desktop native app)"
+        )
+        # Start a fresh persistent HTTP cache so old HTTP-200 block images are
+        # not reused. Points, saved areas and WebEngine storage stay in place.
+        profile.setCachePath(str(Path(self.data_manager.data_path) / "webengine-http-native-v1"))
         self.map_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         layout.addWidget(self.map_view, 1)
 
