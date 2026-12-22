@@ -93,6 +93,11 @@ impl Assistant {
         else {
             return Err(bad("Добавьте API-ключ ИИ в настройках помощника."));
         };
+        if key.starts_with("gpt://") {
+            return Err(bad(
+                "В поле API-ключ вставлен адрес модели gpt://… Перенесите его в поле «Модель», а в API-ключ вставьте секретную часть ключа Яндекса.",
+            ));
+        }
         let model = input
             .model
             .as_deref()
@@ -478,6 +483,21 @@ mod tests {
             .unwrap();
             assert_eq!(error.0, StatusCode::BAD_REQUEST);
             assert!(error.1.contains("API-ключ"));
+            let error = chat(
+                State(state.clone()),
+                Extension(ai.clone()),
+                Json(ChatInput {
+                    prompt: "Проверка подключения".into(),
+                    mode: mode.into(),
+                    api_key: Some("gpt://folder/qwen4-35b-a3b".into()),
+                    ..Default::default()
+                }),
+            )
+            .await
+            .err()
+            .unwrap();
+            assert_eq!(error.0, StatusCode::BAD_REQUEST);
+            assert!(error.1.contains("поле «Модель»"));
         }
         assert_eq!(
             crate::entities::point::Entity::find()
