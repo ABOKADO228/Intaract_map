@@ -135,7 +135,7 @@ impl Assistant {
                 self.base_url.trim_end_matches('/')
             ))
             .bearer_auth(key)
-            .headers(provider_headers(&url, model)?)
+            .headers(provider_headers(&url, model, key)?)
             .json(
                 &json!({"model": model, "response_format": {"type": "json_object"},
                 "messages": messages}),
@@ -144,6 +144,11 @@ impl Assistant {
             .await
             .map_err(|_| upstream("ИИ недоступен или превышено время ожидания."))?;
         if !response.status().is_success() {
+            if response.status() == StatusCode::UNAUTHORIZED {
+                return Err(upstream(
+                    "Провайдер ИИ отклонил API-ключ (HTTP 401). Проверьте, что введена секретная часть действующего ключа именно этого провайдера.",
+                ));
+            }
             return Err(upstream(&format!(
                 "API ИИ вернул HTTP {}. Проверьте ключ, модель и лимиты сервиса.",
                 response.status().as_u16()
@@ -174,7 +179,11 @@ impl Assistant {
             .to_string())
     }
 }
-fn provider_headers(url: &reqwest::Url, model: &str) -> Result<reqwest::header::HeaderMap> {
+fn provider_headers(
+    url: &reqwest::Url,
+    model: &str,
+    key: &str,
+) -> Result<reqwest::header::HeaderMap> {
     let mut headers = reqwest::header::HeaderMap::new();
     if matches!(
         url.host_str(),
@@ -203,6 +212,12 @@ fn provider_headers(url: &reqwest::Url, model: &str) -> Result<reqwest::header::
             "x-data-logging-enabled",
             reqwest::header::HeaderValue::from_static("false"),
         );
+        // Yandex API keys use Api-Key; Bearer is reserved for IAM tokens.
+        // The assistant's credential field accepts a service-account API key.
+        let mut authorization = reqwest::header::HeaderValue::from_str(&format!("Api-Key {key}"))
+            .map_err(|_| bad("Некорректный API-ключ Yandex AI Studio."))?;
+        authorization.set_sensitive(true);
+        headers.insert(reqwest::header::AUTHORIZATION, authorization);
     }
     Ok(headers)
 }
@@ -401,9 +416,21 @@ mod tests {
         let model = "gpt://b1g-example/qwen4-35b-a3b";
         for host in ["ai.api.cloud.yandex.net", "llm.api.cloud.yandex.net"] {
             let url = reqwest::Url::parse(&format!("https://{host}/v1")).unwrap();
-            let headers = provider_headers(&url, model).unwrap();
+            let headers = provider_headers(&url, model, "test-yandex-key").unwrap();
             assert_eq!(headers["OpenAI-Project"], "b1g-example");
             assert_eq!(headers["x-data-logging-enabled"], "false");
+            let request = reqwest::Client::new()
+                .post(url.clone())
+                .bearer_auth("test-yandex-key")
+                .headers(headers)
+                .build()
+                .unwrap();
+            assert_eq!(
+                request.headers()["authorization"],
+                "Api-Key test-yandex-key"
+            );
+            assert!(request.headers()["authorization"].is_sensitive());
+            assert_eq!(request.headers().get_all("authorization").iter().count(), 1);
             for invalid in [
                 "qwen4-35b-a3b",
                 "gpt:///qwen4-35b-a3b",
@@ -411,7 +438,7 @@ mod tests {
                 "gpt://<folder>/qwen4-35b-a3b",
                 "gpt://bad\r\nfolder/model",
             ] {
-                assert!(provider_headers(&url, invalid).is_err());
+                assert!(provider_headers(&url, invalid, "test-yandex-key").is_err());
             }
         }
         for host in [
@@ -420,7 +447,11 @@ mod tests {
             "ai.api.cloud.yandex.net.example.com",
         ] {
             let url = reqwest::Url::parse(&format!("https://{host}/v1")).unwrap();
-            assert!(provider_headers(&url, model).unwrap().is_empty());
+            assert!(
+                provider_headers(&url, model, "test-yandex-key")
+                    .unwrap()
+                    .is_empty()
+            );
         }
     }
 
