@@ -192,6 +192,57 @@ class AssistantTest(unittest.TestCase):
         self.assertIn("Укажите модель", self.dialog.status.text())
         self.assertEqual(self.dialog.tabs.currentIndex(), 2)
 
+    def reopen_assistant(self, path=None):
+        self.dialog.reject()
+        self.dialog = AssistantDialog(self.api, history_path=path or self.history_path)
+        self.addCleanup(self.dialog.deleteLater)
+        self.wait_finished()
+
+    def test_remembered_key_and_model_survive_reopening_without_entering_history(self):
+        self.dialog.remember_api_key.setChecked(True)
+        self.dialog.prompt.setPlainText("Несохранённый запрос")
+        self.reopen_assistant()
+        self.assertEqual(self.dialog.api_key.text(), "user-key")
+        self.assertEqual(self.dialog.model.text(), "user-model")
+        self.assertTrue(self.dialog.remember_api_key.isChecked())
+        self.assertNotIn("user-key", self.history_path.read_text(encoding="utf-8"))
+        self.api.ai_chat.assert_not_called()
+
+    def test_key_is_removed_immediately_on_opt_out_and_model_is_retained(self):
+        self.dialog.remember_api_key.setChecked(True)
+        self.dialog.remember_api_key.setChecked(False)
+        self.assertNotIn("user-key", self.dialog.settings_path.read_text(encoding="utf-8"))
+        self.reopen_assistant()
+        self.assertEqual(self.dialog.api_key.text(), "")
+        self.assertEqual(self.dialog.model.text(), "user-model")
+        self.assertFalse(self.dialog.remember_api_key.isChecked())
+
+    def test_other_server_does_not_inherit_the_key(self):
+        self.dialog.remember_api_key.setChecked(True)
+        self.reopen_assistant(Path(self.temp.name) / "other-server" / "assistant_history.json")
+        self.assertEqual(self.dialog.api_key.text(), "")
+        self.assertFalse(self.dialog.remember_api_key.isChecked())
+
+    def test_settings_write_failure_is_visible_and_preserves_saved_preferences(self):
+        self.dialog.remember_api_key.setChecked(True)
+        saved = self.dialog.settings_path.read_bytes()
+        self.dialog.api_key.setText("changed-key")
+        with patch("assistant_settings.os.replace", side_effect=OSError("disk error")):
+            self.assertFalse(self.dialog.save_connection_settings())
+        self.assertIn("Не удалось сохранить", self.dialog.status.text())
+        self.assertEqual(self.dialog.settings_path.read_bytes(), saved)
+
+    def test_close_clears_memory_without_overwriting_remembered_key(self):
+        self.dialog.remember_api_key.setChecked(True)
+        self.dialog.show()
+        self.dialog.api_key.setFocus()
+        self.dialog.close()
+        self.assertEqual(self.dialog.api_key.text(), "")
+        # A late focus-out signal must not save the now-cleared password field.
+        self.dialog.api_key.editingFinished.emit()
+        self.reopen_assistant()
+        self.assertEqual(self.dialog.api_key.text(), "user-key")
+
     def test_failed_followup_preserves_transcript_and_retry_draft(self):
         self.ask()
         before = self.dialog.answer.toPlainText()

@@ -4,14 +4,15 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from PyQt5.QtCore import QThread, QTimer, Qt, pyqtSignal
 from PyQt5.QtWidgets import (
-    QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
+    QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QMessageBox, QTabWidget, QWidget, QFrame, QHeaderView, QFileDialog,
     QStackedWidget, QScrollArea,
 )
 from api_client import ApiError
 from assistant_history import AssistantHistory, HistoryError
+from assistant_settings import load_assistant_settings, save_assistant_settings
 from assistant_import_review import ImportReview, import_problem, import_summary
-from config import DATA_DIR
+from config import DATA_DIR, RESOURCES_DIR
 
 
 class AssistantRequest(QThread):
@@ -43,6 +44,10 @@ class AssistantDialog(QDialog):
         self.attachment_paths = []
         self.import_prompt = ""
         self.history = AssistantHistory(history_path or DATA_DIR / "assistant_history.json")
+        self.settings_path = self.history.path.with_suffix(".settings.json")
+        self.settings_dirty = False
+        self.settings_error = ""
+        self.settings_closing = False
         self.session_id = None
         self.pending_exchange = None
         self.rendered_session_id = None
@@ -294,7 +299,15 @@ class AssistantDialog(QDialog):
         self.api_key.setEchoMode(QLineEdit.Password)
         self.api_key.setPlaceholderText("Вставьте свой API-ключ")
         connection.addWidget(self.api_key)
-        settings_note = QLabel("Ключ хранится только до закрытия помощника.")
+        self.remember_api_key = QCheckBox("Запомнить API-ключ на этом устройстве")
+        checkmark = (Path(RESOURCES_DIR) / "assets/checkmark.svg").as_posix()
+        self.remember_api_key.setStyleSheet("""
+            QCheckBox { spacing:8px; color:#637a6b; background:transparent; }
+            QCheckBox::indicator { width:16px; height:16px; border:1px solid #c5d6ca; border-radius:4px; background:white; }
+            QCheckBox::indicator:checked { background:#247663; border-color:#247663; }
+        """ + 'QCheckBox::indicator:checked {image:url("' + checkmark + '");}')
+        connection.addWidget(self.remember_api_key)
+        settings_note = QLabel("Без этого флажка ключ хранится только до закрытия помощника. Модель сохраняется автоматически.")
         settings_note.setObjectName("settingsCaption")
         settings_note.setWordWrap(True)
         connection.addWidget(settings_note)
@@ -334,6 +347,20 @@ class AssistantDialog(QDialog):
         self.prompt.textChanged.connect(self.draft_changed)
         self.api_key.textChanged.connect(self.credentials_changed)
         self.model.textChanged.connect(self.credentials_changed)
+        self.api_key.textEdited.connect(self.mark_settings_dirty)
+        self.model.textEdited.connect(self.mark_settings_dirty)
+        self.api_key.editingFinished.connect(self.save_connection_settings)
+        self.model.editingFinished.connect(self.save_connection_settings)
+        self.remember_api_key.toggled.connect(self.remember_key_changed)
+        try:
+            saved = load_assistant_settings(self.settings_path)
+            self.remember_api_key.blockSignals(True)
+            self.remember_api_key.setChecked(saved["remember_api_key"])
+            self.remember_api_key.blockSignals(False)
+            self.api_key.setText(saved["api_key"])
+            self.model.setText(saved["model"])
+        except (OSError, ValueError, TypeError):
+            self.settings_error = "Не удалось прочитать настройки ИИ. Сохранённый файл оставлен без изменений."
         self.sessions.currentIndexChanged.connect(self.select_session)
         self.refresh_sessions()
         self.load_draft()
@@ -350,9 +377,34 @@ class AssistantDialog(QDialog):
         self.prompt.setPlaceholderText("Что хотите узнать о скважинах?" if self.mode.currentData() == "analyze" else "Опишите точки: название, координаты и данные скважины")
 
     def finish_settings(self):
+        if not self.save_connection_settings():
+            return
         if self.credentials() is None:
             return
         self.tabs.setCurrentIndex(0)
+
+    def mark_settings_dirty(self, *_):
+        self.settings_dirty = True
+
+    def remember_key_changed(self, *_):
+        self.settings_dirty = True
+        self.save_connection_settings()
+
+    def save_connection_settings(self):
+        if self.settings_closing:
+            return True
+        if self.settings_error and not self.settings_dirty:
+            self.status.setText(self.settings_error)
+            return True
+        try:
+            save_assistant_settings(self.settings_path, model=self.model.text(),
+                                    remember_api_key=self.remember_api_key.isChecked(), api_key=self.api_key.text())
+        except (OSError, ValueError, TypeError):
+            self.status.setText("Не удалось сохранить настройки ИИ. Проверьте место на диске и права доступа.")
+            return False
+        self.settings_error = ""
+        self.settings_dirty = False
+        return True
 
     def credentials(self):
         key, model = self.api_key.text().strip(), self.model.text().strip()
@@ -550,7 +602,7 @@ class AssistantDialog(QDialog):
         self.credentials_changed()
 
     def credentials_changed(self):
-        self.status.setText("Данные подключения заполнены. Отправьте запрос для проверки." if self.api_key.text().strip() and self.model.text().strip() else "Подключите ИИ в настройках")
+        self.status.setText(self.settings_error or ("Данные подключения заполнены. Отправьте запрос для проверки." if self.api_key.text().strip() and self.model.text().strip() else "Подключите ИИ в настройках"))
 
     def ask(self):
         if self.worker is not None:
@@ -719,8 +771,9 @@ class AssistantDialog(QDialog):
     def reject(self):
         # A finite timeout keeps the thread alive safely until its request ends.
         if self.worker is None:
-            if not self.save_draft():
+            if not self.save_draft() or not self.save_connection_settings():
                 return
+            self.settings_closing = True
             self.api_key.clear()
             super().reject()
 
@@ -728,8 +781,9 @@ class AssistantDialog(QDialog):
         if self.worker is not None:
             event.ignore()
         else:
-            if not self.save_draft():
+            if not self.save_draft() or not self.save_connection_settings():
                 event.ignore()
                 return
+            self.settings_closing = True
             self.api_key.clear()
             super().closeEvent(event)
