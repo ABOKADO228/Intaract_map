@@ -226,7 +226,6 @@ initialize_qt()
 
 try:
     from PyQt5.QtWidgets import QApplication
-    from PyQt5.QtGui import QIcon
 except ImportError as exc:
     print(f"Failed to import PyQt5: {exc}")
     print("Make sure PyQt5 and PyQtWebEngine are installed in your virtual environment!")
@@ -235,6 +234,7 @@ except ImportError as exc:
 from config import DATA_DIR, RESOURCES_DIR, CLIENT_SETTINGS, SETTINGS_PATH  # noqa: E402
 from client_settings import server_cache_dir, save_settings  # noqa: E402
 from accounts_ui import LoginDialog  # noqa: E402
+from widget_style import install_widget_style  # noqa: E402
 from data_manager import DataManager  # noqa: E402
 from api_client import ApiError  # noqa: E402
 from map_app import MapApp  # noqa: E402
@@ -256,8 +256,7 @@ def ensure_offline_assets():
 def main():
     ensure_offline_assets()
     app = QApplication(sys.argv)
-    app.setApplicationName("Intaract Map Desktop")
-    app.setWindowIcon(QIcon(str(Path(RESOURCES_DIR) / "assets" / "ico.ico")))
+    install_widget_style(app)
     settings = dict(CLIENT_SETTINGS)
     while True:
         from PyQt5.QtWidgets import QDialog

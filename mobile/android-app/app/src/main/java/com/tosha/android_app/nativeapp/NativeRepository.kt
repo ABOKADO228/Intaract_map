@@ -39,6 +39,11 @@ internal class NativeRepository(val context: Context, val db: NativeDatabase) {
         val value = point?.copyJson()?.put("id", id)
         db.mutate(pointKey(server), PointDocument::empty) { PointDocument.change(it, id, value, base) }
     }
+    fun recolor(server: String, ids: Set<String>, color: String): Int {
+        var count = 0
+        db.mutate(pointKey(server), PointDocument::empty) { count = PointDocument.recolor(it, ids, color) }
+        return count
+    }
     @Synchronized fun sync(server: String, password: String) {
         val api = NativeApi(server, password)
         api.request("/health")

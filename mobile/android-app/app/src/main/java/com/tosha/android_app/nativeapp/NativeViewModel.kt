@@ -269,7 +269,7 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         catch (e: Exception) { notice("Черновик не сохранён: ${e.message}") }
     }
     fun openPoint(point: JSONObject? = null) {
-        val p = point?.copyJson() ?: JSONObject().put("lat", centerLat).put("lng", centerLng).put("name", "").put("deep", "").put("comments", "").put("color", "#4361ee")
+        val p = point?.copyJson() ?: JSONObject().put("lat", centerLat).put("lng", centerLng).put("name", "").put("deep", "").put("comments", "").put("color", DEFAULT_POINT_COLOR)
         updateMap(JSONObject().put("point", p).put("base", point ?: JSONObject.NULL).put("editorOpen", true))
     }
     fun pointField(field: String, value: String) {
@@ -278,11 +278,18 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
     }
     fun savePoint(onDone: () -> Unit) = operation {
         val d = repo.draft(mapKey(server)); val p = d.getJSONObject("point").copyJson()
+        val color = p.optString("color", DEFAULT_POINT_COLOR).trim()
+        require(validPointColor(color)) { "Укажите цвет в формате #RGB или #RRGGBB" }
+        p.put("color", color)
         for (field in listOf("lat", "lng")) p.put(field, p.get(field).toString().replace(',', '.').toDoubleOrNull() ?: error("Укажите числовые координаты"))
         val id = p.optString("id").takeIf { it.isNotBlank() } ?: newId(); p.put("id", id)
         repo.change(server, p, d.nullableObject("base"), id)
         updateMap(JSONObject().put("point", JSONObject.NULL).put("base", JSONObject.NULL).put("editorOpen", false))
         onDone(); notice("Точка сохранена на устройстве"); sync()
+    }
+    fun colorPoints(ids: Set<String>, color: String) = operation {
+        val count = repo.recolor(server, ids, color)
+        publish(); notice("Цвет сохранён на устройстве: $count точек")
     }
     fun deletePoint(onDone: () -> Unit) = operation {
         val d = repo.draft(mapKey(server)); val p = d.getJSONObject("point")

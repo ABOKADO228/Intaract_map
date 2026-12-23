@@ -11,10 +11,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
-internal val addPointGestures = linkedMapOf("double_tap" to "Двойное нажатие", "long_press" to "Долгое нажатие", "tap" to "Одиночное нажатие", "button" to "Только кнопка «＋ Точка»")
+internal val addPointGestures = linkedMapOf("double_tap" to "Двойное нажатие", "long_press" to "Долгое нажатие", "tap" to "Одиночное нажатие", "button" to "Только кнопка «Добавить точку»")
 internal fun matchesPoint(point: JSONObject, query: String): Boolean {
     val text = listOf("name", "id", "deep", "filters", "debit", "comments", "lat", "lng").joinToString(" ") { point.textValue(it) }.lowercase().replace('ё', 'е')
     return query.lowercase().replace('ё', 'е').split(Regex("\\s+")).filter { it.isNotBlank() }.all { it in text }
@@ -78,24 +81,52 @@ internal fun matchesPoint(point: JSONObject, query: String): Boolean {
             Text(title, style = MaterialTheme.typography.bodyLarge)
         }
     }
-    Text("При добавлении двойным нажатием этот жест не приближает карту. Кнопка «＋ Точка» доступна всегда.", style = MaterialTheme.typography.bodySmall)
+    Text("При добавлении двойным нажатием этот жест не приближает карту. Кнопка «Добавить точку» доступна всегда.", style = MaterialTheme.typography.bodySmall)
 }
 
-@Composable internal fun ColumnScope.PointsScreen(state: NativeState, focus: (JSONObject) -> Unit, edit: (JSONObject) -> Unit) {
+@Composable internal fun ColumnScope.PointsScreen(state: NativeState, focus: (JSONObject) -> Unit, edit: (JSONObject) -> Unit, recolor: (Set<String>, String) -> Unit) {
     var query by remember { mutableStateOf("") }
+    var coloring by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf(emptySet<String>()) }
+    var chooseColor by remember { mutableStateOf(false) }
+    var color by remember { mutableStateOf(DEFAULT_POINT_COLOR) }
     val all = state.document.getJSONObject("points").items().map { it.second as JSONObject }.sortedBy { it.textValue("name").lowercase() }
     val points = all.filter { matchesPoint(it, query) }
+    val selectedIds = selected.intersect(all.map { it.getString("id") }.toSet())
+    fun toggle(id: String) { selected = if (id in selected) selected - id else selected + id }
     OutlinedTextField(query, { query = it }, label = { Text("Поиск по названию, координатам, глубине…") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
     Text("Найдено: ${points.size} из ${all.size}", style = MaterialTheme.typography.bodySmall)
+    if (all.isNotEmpty()) {
+        if (!coloring) OutlinedButton(onClick = { coloring = true }, enabled = !state.busy) { Text("Раскрасить точки") }
+        else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { selected = selectedIds + points.map { it.getString("id") } }, enabled = !state.busy) { Text("Выбрать найденные") }
+                TextButton(onClick = { coloring = false; selected = emptySet() }, enabled = !state.busy) { Text("Отмена") }
+            }
+            Button(onClick = { chooseColor = true }, enabled = !state.busy && selectedIds.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Изменить цвет (${selectedIds.size})") }
+        }
+    }
+    if (chooseColor) AlertDialog(onDismissRequest = { chooseColor = false }, title = { Text("Цвет выбранных точек") },
+        text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Выбрано: ${selectedIds.size}. Цвет изменится и у выбранных точек, скрытых поиском.")
+            PointColorPicker(color, !state.busy) { color = it }
+        } },
+        confirmButton = { TextButton(onClick = { recolor(selectedIds, color); chooseColor = false }, enabled = !state.busy && selectedIds.isNotEmpty() && validPointColor(color)) { Text("Применить цвет") } },
+        dismissButton = { TextButton(onClick = { chooseColor = false }) { Text("Отмена") } })
     if (points.isEmpty()) Text(if (all.isEmpty()) "Пока нет точек. Добавьте новую или синхронизируйте карту." else "Ничего не найдено. Попробуйте другое название или координаты.")
     LazyColumn(Modifier.weight(1f).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(bottom = 16.dp)) {
         items(points, key = { it.getString("id") }) { point ->
-            OutlinedCard(onClick = { focus(point) }, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedCard(onClick = { if (coloring) toggle(point.getString("id")) else focus(point) }, enabled = !state.busy, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(point.textValue("name").ifBlank { "Без названия" }, style = MaterialTheme.typography.titleMedium)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (coloring) Checkbox(checked = point.getString("id") in selectedIds, onCheckedChange = { toggle(point.getString("id")) }, enabled = !state.busy,
+                            modifier = Modifier.semantics { contentDescription = "Выбрать точку ${point.getString("id")}" })
+                        Surface(Modifier.size(16.dp), shape = androidx.compose.foundation.shape.CircleShape, color = Color(android.graphics.Color.parseColor(expandedPointColor(point.optString("color"))))) {}
+                        Text(point.textValue("name").ifBlank { "Без названия" }, style = MaterialTheme.typography.titleMedium)
+                    }
                     Text("${point.textValue("lat")}, ${point.textValue("lng")}", style = MaterialTheme.typography.bodySmall)
                     if (point.textValue("deep").isNotBlank()) Text("Глубина: ${point.textValue("deep")} м", style = MaterialTheme.typography.bodySmall)
-                    Row { TextButton(onClick = { focus(point) }) { Text("На карте") }; TextButton(onClick = { edit(point) }) { Text("Изменить") } }
+                    if (!coloring) Row { TextButton(onClick = { focus(point) }) { Text("На карте") }; TextButton(onClick = { edit(point) }) { Text("Изменить") } }
                 }
             }
         }
@@ -108,7 +139,7 @@ internal fun matchesPoint(point: JSONObject, query: String): Boolean {
     var query by remember { mutableStateOf("") }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
         Text("Учётных записей: ${state.users.size}", style = MaterialTheme.typography.bodySmall)
-        FilledTonalButton(onClick = { creating = true }, enabled = !state.busy) { Text("＋ Добавить") }
+        FilledTonalButton(onClick = { creating = true }, enabled = !state.busy) { Text("Новый пользователь") }
     }
     OutlinedTextField(query, { query = it }, label = { Text("Поиск пользователя") }, singleLine = true, modifier = Modifier.fillMaxWidth())
     OutlinedButton(onClick = vm::loadUsers, enabled = !state.busy) { Text("Обновить список") }

@@ -104,7 +104,7 @@ internal fun NativeApp(vm: NativeViewModel) {
             Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp).align(Alignment.BottomCenter), horizontalArrangement = Arrangement.SpaceBetween) {
                 FilledTonalButton(onClick = {
                     if (state.mapDraft.nullableObject("point") != null) { vm.updateMap(JSONObject().put("editorOpen", true)); screen = "point" } else openPoint(null)
-                }) { Text(if (state.mapDraft.nullableObject("point") == null) "＋ Точка" else "✎ Черновик") }
+                }) { Text(if (state.mapDraft.nullableObject("point") == null) "Добавить точку" else "✎ Черновик") }
                 Button(onClick = { vm.restoreImport(); screen = "assistant" }) { Text("Помощник") }
             }
         }
@@ -153,14 +153,15 @@ internal fun NativeApp(vm: NativeViewModel) {
                         val point = state.mapDraft.nullableObject("point")
                         if (point == null) Text("Нет черновика") else {
                             for ((key, label) in pointLabels) Field(label, point.textValue(key), numeric = key in listOf("lat", "lng"), enabled = !state.busy) { vm.pointField(key, it) }
+                            PointColorPicker(point.optString("color", DEFAULT_POINT_COLOR), !state.busy) { vm.pointField("color", it) }
                             Text("Черновик сохраняется при вводе", style = MaterialTheme.typography.bodySmall)
-                            Button(onClick = { vm.savePoint(close) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Сохранить точку") }
+                            Button(onClick = { vm.savePoint(close) }, enabled = !state.busy && validPointColor(point.optString("color", DEFAULT_POINT_COLOR)), modifier = Modifier.fillMaxWidth()) { Text("Сохранить точку") }
                             TextButton(onClick = { vm.updateMap(JSONObject().put("editorOpen", false)); close() }) { Text("Свернуть черновик") }
                             TextButton(onClick = { confirm = "Сбросить введённые значения?" to { vm.updateMap(JSONObject().put("point", JSONObject.NULL).put("base", JSONObject.NULL).put("editorOpen", false)); close() } }) { Text("Сбросить черновик") }
                             if (point.optString("id").isNotBlank()) TextButton(onClick = { confirm = "Удалить точку?" to { vm.deletePoint(close) } }, enabled = !state.busy) { Text("Удалить точку") }
                         }
                     }
-                    "points" -> PointsScreen(state, { point -> vm.focusPoint(point); close() }, { point -> openPoint(point) })
+                    "points" -> PointsScreen(state, { point -> vm.focusPoint(point); close() }, { point -> openPoint(point) }, vm::colorPoints)
                     "maps" -> {
                         Text(if (state.online) "На связи" else "Офлайн: изменения сохраняются на устройстве")
                         if (state.syncError.isNotBlank()) Text(state.syncError, style = MaterialTheme.typography.bodySmall)

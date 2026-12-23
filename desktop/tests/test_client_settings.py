@@ -86,7 +86,7 @@ class ClientSettingsTest(unittest.TestCase):
         dialog.server_token.clear()
         dialog.check_connection()
         self.assertIsNone(dialog.worker)
-        self.assertIn("обязательный пароль", dialog.status.text())
+        self.assertIn("Введите пароль сервера", dialog.status.text())
         dialog.save()
         self.assertNotEqual(dialog.result(), QDialog.Accepted)
         self.assertFalse(self.path.exists())

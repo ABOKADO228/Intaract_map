@@ -164,7 +164,7 @@ export default function MapView({ authenticatedSettings, onReconnect, onMenu, re
             <div className="map-bottom-actions"><button disabled={!store.loaded} aria-label={mapDraft.point ? 'Продолжить черновик точки' : 'Добавить точку'} onClick={() => {
                 if (mapDraft.point) updateMapDraft({ editorOpen: true });
                 else { const c = mapRef.current.getCenter(); openPoint({ lat: c.lat, lng: c.lng, name: '', deep: '', comments: '' }); }
-            }}>{mapDraft.point ? '✎ Черновик' : '＋ Точка'}</button></div>
+            }}>{mapDraft.point ? '✎ Черновик' : 'Добавить точку'}</button></div>
         </>}
         <Assistant key={settings.serverUrl} serverUrl={settings.serverUrl} api={api} online={store.online} onConnect={connectServer} onImported={added => {
             setMessage(`На устройстве сохранено точек: ${added.length}. Изменения отправятся при подключении.`);

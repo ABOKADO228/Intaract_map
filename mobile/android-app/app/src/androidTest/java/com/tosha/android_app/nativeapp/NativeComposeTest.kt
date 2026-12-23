@@ -76,13 +76,18 @@ class NativeComposeTest {
             }
             compose.waitUntil(20000) { vm.value?.state?.value?.ready == true }
             compose.setContent { vm.value?.let { model -> key(model) { NativeApp(model) } } }
-            compose.onNodeWithText("＋ Точка").performClick()
+            compose.onNodeWithText("Добавить точку").performClick()
             compose.onNodeWithText("Название").performTextReplacement("Нативный черновик")
             compose.onNodeWithText("Широта").performTextReplacement("59.94")
+            compose.onNodeWithText("Цвет HEX").performScrollTo().performTextReplacement("#badcolor")
+            compose.onNodeWithText("Сохранить точку").assertIsNotEnabled()
+            compose.onNodeWithContentDescription("Цвет #ff4757").performScrollTo().performClick()
+            compose.onNodeWithText("Цвет HEX").performTextReplacement("#f57")
             compose.runOnIdle {
                 val data = NativeRepository(context, db).draft(mapKey("https://compose-proof.invalid"))
                 assertEquals("Нативный черновик", data.getJSONObject("point").getString("name"))
                 assertEquals("59.94", data.getJSONObject("point").getString("lat"))
+                assertEquals("#f57", data.getJSONObject("point").getString("color"))
             }
             compose.runOnUiThread {
                 vm.value = NativeViewModel(context.applicationContext as Application, db).also { it.initialize() }
@@ -90,9 +95,15 @@ class NativeComposeTest {
             compose.waitUntil(20000) { vm.value?.state?.value?.ready == true }
             compose.onNodeWithText("Нативный черновик").assertExists()
             compose.onNodeWithText("59.94").assertExists()
+            compose.onNodeWithText("#f57").assertExists()
             compose.onNodeWithText("Сохранить точку").performScrollTo().performClick()
             compose.waitUntil(10000) { vm.value?.state?.value?.document?.getJSONObject("points")?.length() == 1 }
-            compose.runOnIdle { assertNull(NativeRepository(context, db).draft(mapKey("https://compose-proof.invalid")).nullableObject("point")) }
+            compose.runOnIdle {
+                assertNull(NativeRepository(context, db).draft(mapKey("https://compose-proof.invalid")).nullableObject("point"))
+                val d = NativeRepository(context, db).points("https://compose-proof.invalid")
+                assertEquals("#f57", (d.getJSONObject("points").items().single().second as JSONObject).getString("color"))
+                assertEquals("#f57", (d.getJSONObject("pending").items().single().second as JSONObject).getJSONObject("point").getString("color"))
+            }
         } finally {
             compose.runOnUiThread { vm.value = null }
             compose.waitForIdle()

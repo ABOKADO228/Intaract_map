@@ -39,8 +39,10 @@ class ApiClient:
             return None
         if response.status_code == 401:
             self.auth_failed = True
+            if path == "/auth/login" and (payload or {}).get("mode") == "user":
+                raise ApiError("Неверный логин или пароль пользователя.")
             if self.token.startswith("session."):
-                raise ApiError("Сессия завершена. Войдите снова.")
+                raise ApiError("Сеанс завершён. Войдите в приложение снова.")
             raise ApiError("Неверный пароль сервера. Проверьте его в настройках карты.")
         if not response.ok or 300 <= response.status_code < 400:
             try:
@@ -48,7 +50,7 @@ class ApiClient:
                 message = data.get("error", response.reason) if isinstance(data, dict) else response.reason
             except ValueError:
                 message = response.reason
-            raise ApiError(f"Сервер карты: {response.status_code} — {message}")
+            raise ApiError(f"Сервер карты: {response.status_code}. {message}")
         if response.status_code == 204:
             return None
         if binary:

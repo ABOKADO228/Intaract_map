@@ -1,97 +1,108 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 <head>
     <title>Intaract Map Desktop</title>
     <meta charset="utf-8">
-    <link rel="stylesheet" href="assets/leaflet/leaflet.css" />
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <link rel="stylesheet" href="assets/leaflet/leaflet.css">
     <link rel="stylesheet" href="assets/css/map.css">
 </head>
 <body>
     <div id="web-content">
-        <div id="map">
-            <div id="offline-status" class="offline-status offline">
-                Карта подгружается при просмотре
+        <aside id="side-panel" aria-label="Точки и инструменты">
+            <div class="panel-controls">
+            <div class="panel-heading">
+                <div><span class="eyebrow">ВАШИ ДАННЫЕ</span><h1>Точки <span id="points-count" class="count">0</span></h1></div>
             </div>
-        </div>
-        <div id="side-panel">
             <div class="search-container">
-                <h3>Поиск</h3>
-                <input type="text" id="search-input" class="search-input" placeholder="Введите название точки...">
-                <button id="search-btn" class="search-btn">Поиск</button>
-                <div id="search-results" class="search-results" style="display: none;"></div>
-            </div>
-
-            <div class="visibility-controls">
-                <h3>Видимость</h3>
-                <div class="visibility-buttons">
-                    <button id="hide-all-btn" class="visibility-btn hide">Скрыть все</button>
-                    <button id="show-all-btn" class="visibility-btn show">Показать все</button>
-                    <button id="hide-selected-btn" class="visibility-btn hide">Скрыть выбранные</button>
-                    <button id="show-selected-btn" class="visibility-btn show">Показать выбранные</button>
+                <div class="search-field">
+                    <input type="search" id="search-input" placeholder="Найти точку…" aria-label="Поиск точек">
+                    <button id="search-btn" title="Найти" aria-label="Найти"><svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg></button>
                 </div>
+                <div id="search-results" class="search-results" role="status" style="display:none"></div>
             </div>
-
-            <div class="selected-points-container">
-                <h3>Выбранные точки</h3>
-                <div id="selected-points-list" class="selected-points-list">
-                    <div class="empty">Нет выбранных точек</div>
-                </div>
-                <div class="selection-controls">
-                    <button id="select-all-btn" class="selection-btn select">Выбрать все</button>
-                    <button id="deselect-all-btn" class="selection-btn deselect">Снять выделение</button>
-                </div>
+            <section class="point-filters" aria-label="Фильтры точек">
+                <div class="filter-heading"><span>Цвет точки</span><button id="reset-filters" class="text-btn" hidden>Сбросить фильтры</button></div>
+                <div id="color-filters" class="filter-colors" role="group" aria-label="Фильтр по цвету"></div>
+                <label class="filter-kind" for="point-filter">Показать
+                    <button id="point-filter" type="button" value="all" aria-label="Фильтр точек" aria-haspopup="listbox" aria-expanded="false" aria-controls="filter-menu">Все точки ▾</button>
+                </label>
+                <div id="filter-summary" class="filter-summary" role="status"></div>
+            </section>
+            <div class="list-actions" aria-label="Инструменты списка">
+                <button id="select-all-btn">Выбрать все</button>
+                <button id="list-menu-toggle" aria-expanded="false" aria-controls="list-menu">На карте ▾</button>
             </div>
-
+            <section id="selection-panel" hidden aria-label="Выбранные точки">
+                <div class="selection-bar">
+                    <span class="selection-total">Выбрано <b id="selection-count">0</b></span>
+                    <button id="deselect-all-btn" class="text-btn">Снять выделение</button>
+                </div>
+                <div class="selection-actions">
+                    <button id="edit-selected-btn">Изменить</button>
+                    <button id="selection-color-toggle" aria-expanded="false" aria-controls="selection-colors">Цвет ▾</button>
+                    <button id="hide-selected-btn">Скрыть</button>
+                    <button id="show-selected-btn">Показать</button>
+                    <button id="delete-selected-btn" class="danger">Удалить…</button>
+                </div>
+            </section>
+            </div>
             <div class="nav-tree-container">
-                <div class="group-header" id="nav-tree-header">
-                    <div class="group-title">
-                        <span>Список точек</span>
+                <div id="nav-tree-content"><ul id="nav-tree" aria-label="Список точек"></ul></div>
+            </div>
+            <div class="panel-footer">Нажмите на точку для просмотра данных.<br>Флажки позволяют выбрать несколько точек.</div>
+        </aside>
+        <main id="map" aria-label="Карта скважин">
+            <button id="toggle-panel" class="map-panel-toggle" aria-label="Скрыть список точек" aria-expanded="true" title="Скрыть список точек">☰</button>
+            <div id="offline-status" class="offline-status offline" role="status">Карта подгружается при просмотре</div>
+            <div class="map-hint">Дважды нажмите на карту, чтобы добавить точку.</div>
+        </main>
+        <section id="point-card" class="point-info-container" hidden aria-label="Карточка точки">
+            <div class="card-heading"><span class="eyebrow">КАРТОЧКА ТОЧКИ</span><button id="close-point-info" class="text-btn close-card" title="Закрыть карточку" aria-label="Закрыть карточку">×</button></div>
+            <div id="point-info"></div>
+            <div class="card-actions">
+                <button id="edit-point-btn" class="apply-btn">Изменить точку</button>
+                <button id="point-menu-toggle" class="menu-toggle" title="Действия с точкой" aria-label="Действия с точкой" aria-expanded="false" aria-controls="point-menu">···</button>
+            </div>
+        </section>
+    </div>
+    <div id="menu-layer">
+        <div id="filter-menu" class="popup-panel tools-menu" role="listbox" aria-label="Показать точки" hidden>
+            <button id="filter-all" role="option" aria-selected="true">Все точки</button>
+            <button id="filter-files" role="option" aria-selected="false">С вложениями</button>
+            <button id="filter-hidden" role="option" aria-selected="false">Скрытые на карте</button>
+            <button id="filter-selected" role="option" aria-selected="false">Выбранные</button>
+        </div>
+        <div id="list-menu" class="popup-panel tools-menu" hidden aria-label="Действия со списком">
+            <button id="fit-points-btn">Приблизить к точкам</button>
+            <button id="show-all-btn">Показать точки</button>
+            <button id="hide-all-btn">Скрыть точки</button>
+        </div>
+                <div id="selection-colors" class="popup-panel color-controls" hidden aria-label="Цвет выбранных точек">
+                    <h2>Цвет точек</h2>
+                    <div class="color-options" role="group" aria-label="Цвета маркера">
+                        <button class="color-option selected" style="--swatch:#4361ee" data-color="#4361ee" aria-label="Синий" aria-pressed="true"></button>
+                        <button class="color-option" style="--swatch:#ff4757" data-color="#ff4757" aria-label="Красный" aria-pressed="false"></button>
+                        <button class="color-option" style="--swatch:#2ed573" data-color="#2ed573" aria-label="Зелёный" aria-pressed="false"></button>
+                        <button class="color-option" style="--swatch:#ffa502" data-color="#ffa502" aria-label="Оранжевый" aria-pressed="false"></button>
+                        <button class="color-option" style="--swatch:#a55eea" data-color="#a55eea" aria-label="Фиолетовый" aria-pressed="false"></button>
+                        <button class="color-option" style="--swatch:#00d2d3" data-color="#00d2d3" aria-label="Бирюзовый" aria-pressed="false"></button>
                     </div>
-                    <div class="group-toggle">
-                        <button class="icon-btn" id="toggle-nav-tree">
-                            ▼
-                        </button>
-                    </div>
+                    <div class="color-picker"><label for="marker-color">Свой цвет</label><input type="color" id="marker-color" value="#4361ee"></div>
+                    <button id="apply-color" class="apply-btn">Применить</button>
                 </div>
-                <div class="group-content" id="nav-tree-content">
-                    <ul id="nav-tree">
-                        <li class="empty">Добавьте маркеры, чтобы увидеть элементы дерева</li>
-                    </ul>
-                </div>
-            </div>
-
-            <div class="color-controls">
-                <h3>Цвет маркеров</h3>
-                <div class="color-picker">
-                    <label for="marker-color">Цвет маркера:</label>
-                    <input type="color" id="marker-color" value="#4361ee">
-                </div>
-                <div class="color-options">
-                    <div class="color-option selected" style="background-color: #4361ee;" data-color="#4361ee"></div>
-                    <div class="color-option" style="background-color: #ff4757;" data-color="#ff4757"></div>
-                    <div class="color-option" style="background-color: #2ed573;" data-color="#2ed573"></div>
-                    <div class="color-option" style="background-color: #ffa502;" data-color="#ffa502"></div>
-                    <div class="color-option" style="background-color: #a55eea;" data-color="#a55eea"></div>
-                    <div class="color-option" style="background-color: #00d2d3;" data-color="#00d2d3"></div>
-                </div>
-                <button id="apply-color">Применить цвет к выбранным маркерам</button>
-            </div>
-
-            <div class="point-info-container">
-                <h3>Информация о точке</h3>
-                <div id="point-info">Выберите точку на карте или в списке</div>
-            </div>
+        <div id="point-menu" class="popup-panel tools-menu" hidden aria-label="Действия с точкой">
+            <button id="locate-point-btn">Показать на карте</button>
+            <button id="delete-point-btn" class="danger">Удалить точку…</button>
         </div>
     </div>
-
     <script src="assets/leaflet/leaflet.js"></script>
-    <script type="text/javascript" src="qrc:///qtwebchannel/qwebchannel.js"></script>
+    <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
     <script>
         /* {{POINTS_DATA}} */
         /* {{ONLINE_BASEMAP}} */
     </script>
     <script src="assets/js/offline-map.js"></script>
     <script src="assets/js/map.js"></script>
-
 </body>
 </html>

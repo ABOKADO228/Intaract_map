@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 from PyQt5.QtCore import Qt, QUrl, QTimer, QThread
+from PyQt5.QtGui import QIcon
 from PyQt5.QtWebChannel import QWebChannel
 from PyQt5.QtWebEngineWidgets import QWebEngineView
 from PyQt5.QtWidgets import (
@@ -29,6 +30,9 @@ from PyQt5.QtWidgets import (
     QTabWidget,
     QListWidget,
     QListWidgetItem,
+    QMenu,
+    QToolButton,
+    QFrame,
 )
 
 from bridge import Bridge
@@ -43,6 +47,50 @@ from sync_worker import SyncWorker
 from html_json import script_json
 from local_web_page import harden_view
 from accounts_ui import UsersTab, AccountTask, ProfileTab, ServerSettingsTab, AccountPanel
+from navigation_menu import MenuButton, NavigationPopup
+
+
+DESKTOP_STYLE = """
+    QMainWindow, QDialog { background: #f3f6f3; }
+    QWidget { font: 13px 'Segoe UI'; color: #263e34; }
+    QFrame#workspaceHeader { background: #ffffff; border-bottom: 1px solid #e1e9e3; }
+    QLabel#brandMark { background: transparent; }
+    QLabel#brandName { font-size: 17px; font-weight: 600; color: #213e32; }
+    QLabel#brandCaption { font-size: 11px; color: #7a8b80; }
+    QLabel { background: transparent; }
+    QPushButton, QToolButton { background: #ffffff; border: 1px solid #dfe7df; border-radius: 9px; padding: 9px 14px; color: #456352; }
+    QPushButton:hover, QToolButton:hover { background: #edf4ee; border-color: #b6cebd; }
+    QPushButton:pressed, QToolButton:pressed { background: #e0ede4; }
+    QPushButton:focus, QToolButton:focus { border-color: #247663; }
+    QPushButton:disabled, QToolButton:disabled { color: #9baa9f; background: #f3f6f3; }
+    QPushButton#primary { background: #247663; color: white; border-color: #247663; font-weight: 600; }
+    QPushButton#primary:hover { background: #1b6453; }
+    QToolButton#primary:checked { background: #174f42; border-color: #174f42; }
+    QToolButton::menu-button { border: 0; border-left: 1px solid #5b9989; width: 20px; }
+    QToolButton::menu-arrow { image: none; width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent; border-top: 4px solid white; }
+    QPushButton::menu-indicator { subcontrol-position: right center; right: 8px; }
+    QPushButton#quiet { border: 0; background: transparent; color: #607c6b; }
+    QMenu { background: white; border: 1px solid #dfe7df; padding: 6px; }
+    QMenu::item { padding: 9px 28px 9px 14px; border-radius: 6px; color: #365443; }
+    QMenu::item:selected { background: #eaf3ec; color: #1c604e; }
+    QMenu::separator { height: 1px; background: #e8eee8; margin: 5px 8px; }
+    QMenu::item:disabled { color: #a4b2a7; }
+    QStatusBar { background: #ffffff; border-top: 1px solid #e1e9e3; color: #7a8b80; font-size: 11px; }
+    QStatusBar::item { border: 0; }
+    QStatusBar QPushButton { border: 0; background: transparent; padding: 5px 12px; font-size: 11px; color: #607c6b; }
+    QStatusBar QPushButton:hover { background: #edf4ee; }
+    QTabWidget::pane { border: 0; }
+    QLineEdit, QComboBox, QSpinBox { background: white; border: 1px solid #dce5dc; border-radius: 8px; padding: 9px 12px; selection-background-color: #cfe6d7; }
+    QLineEdit:focus, QComboBox:focus, QSpinBox:focus { border-color: #247663; }
+    QListWidget, QScrollArea { background: white; border: 1px solid #e1e9e1; border-radius: 10px; }
+    QListWidget::item { padding: 12px; border-bottom: 1px solid #edf2ed; }
+    QListWidget::item:selected { background: #e1eee5; color: #244b36; }
+    QGroupBox { border: 1px solid #dfe7df; border-radius: 10px; margin-top: 14px; padding: 16px; }
+    QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 5px; }
+    QScrollBar:vertical { width: 8px; background: transparent; }
+    QScrollBar::handle:vertical { background: #cedbd0; min-height: 28px; border-radius: 4px; }
+    QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }
+"""
 
 
 def _first_existing(paths):
@@ -170,9 +218,14 @@ class MapApp(QMainWindow):
         self.current_zoom = 12
         self.point_dialog_was_saved = False
         self.point_dialog_open = False
+        self.active_point_dialog = None
+        self.dialog_window = None
+        self.edit_dialog = None
         self.last_imported_point_ids = []
         self.relogin = False
         self.logout_worker = None
+        self.sync_timer = QTimer(self)
+        self.sync_timer.timeout.connect(self.start_sync)
         self.session_close_timer = QTimer(self)
         self.session_close_timer.timeout.connect(self.finish_session_close)
 
@@ -185,8 +238,6 @@ class MapApp(QMainWindow):
             self.sync_button = QPushButton("Офлайн · изменения сохраняются на устройстве")
             self.sync_button.clicked.connect(self.show_sync_status)
             self.statusBar().addPermanentWidget(self.sync_button)
-            self.sync_timer = QTimer(self)
-            self.sync_timer.timeout.connect(self.start_sync)
             self.sync_timer.start(15000)
             QTimer.singleShot(0, self.start_sync)
 
@@ -205,15 +256,16 @@ class MapApp(QMainWindow):
         if getattr(remote, "auth_failed", False):
             self.end_session()
             return
-        if getattr(self, "users_tab", None) is not None:
-            allowed = (remote.identity or {}).get("role") == "admin"
-            self.admin_menu.menuAction().setVisible(allowed)
-            self.tabs.setTabVisible(1, allowed)
-            self.tabs.setTabVisible(3, allowed)
-            if not allowed and self.tabs.currentWidget() in (self.users_tab, self.server_tab):
-                self.tabs.setCurrentIndex(0)
-        status = "На связи" if api.online else "Офлайн"
-        self.sync_button.setText(f"{status} · Ждут отправки: {api.pending_count} · Конфликты: {len(api.conflicts())}")
+        self.refresh_account_access()
+        conflicts = len(api.conflicts())
+        status = "Подключено к серверу" if api.online else "Нет соединения. Изменения сохранены на устройстве"
+        if conflicts:
+            status += f" · Конфликты: {conflicts}"
+        elif api.pending_count:
+            status += f" · К отправке: {api.pending_count}"
+        elif api.online:
+            status += " · Все изменения сохранены"
+        self.sync_button.setText(status)
         if not self.point_dialog_open:
             self.data_manager.load_data()
             updated = self.data_manager.current_data
@@ -231,7 +283,7 @@ class MapApp(QMainWindow):
             box = QMessageBox(self)
             box.setWindowTitle("Выберите версию точки")
             def describe(point):
-                return f"{point.get('name') or 'Без названия'} · {point['lat']}, {point['lng']} · глубина {point.get('deep') or '—'}" if point else "Точка удалена"
+                return f"{point.get('name') or 'Без названия'} · {point['lat']}, {point['lng']} · глубина {point.get('deep') or 'не указана'}" if point else "Точка удалена"
             box.setText("Точку изменили на другом устройстве.\n\nНа устройстве: " + describe(change["point"]) + "\nНа сервере: " + describe(change["conflict"]))
             box.setDetailedText(json.dumps({"На устройстве":change["point"],"На сервере":change["conflict"]}, ensure_ascii=False, indent=2))
             local = box.addButton("Оставить мою версию", QMessageBox.AcceptRole)
@@ -242,7 +294,7 @@ class MapApp(QMainWindow):
                 api.resolve(change["point_id"], box.clickedButton() == local)
                 self.start_sync()
         else:
-            QMessageBox.information(self, "Синхронизация", f"На устройстве сохранено точек: {len(api.list_points())}.\nЖдут отправки: {api.pending_count}.\nИзменения отправляются автоматически при восстановлении связи.\n\n" + api.error)
+            QMessageBox.information(self, "Синхронизация", f"На устройстве сохранено точек: {len(api.list_points())}.\nОжидают отправки: {api.pending_count}.\nИзменения отправляются автоматически при восстановлении связи.\n\n" + api.error)
             self.start_sync()
 
     def closeEvent(self, event):
@@ -263,14 +315,21 @@ class MapApp(QMainWindow):
 
     def setup_ui(self):
         self.setWindowTitle("Intaract Map Desktop")
-        self.resize(1200, 800)
+        self.resize(1360, 860)
+        self.setMinimumSize(960, 640)
+        self.setStyleSheet(DESKTOP_STYLE)
         self.center_window()
 
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         layout = QVBoxLayout(central_widget)
-        layout.setContentsMargins(5, 5, 5, 5)
-        layout.setSpacing(5)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        self.setup_toolbar(layout)
+
+        map_page = QWidget()
+        map_layout = QVBoxLayout(map_page)
+        map_layout.setContentsMargins(0, 0, 0, 0)
 
         self.map_view = QWebEngineView()
         harden_view(self.map_view)
@@ -284,16 +343,14 @@ class MapApp(QMainWindow):
         # not reused. Points, saved areas and WebEngine storage stay in place.
         profile.setCachePath(str(Path(self.data_manager.data_path) / "webengine-http-native-v1"))
         self.map_view.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
-        layout.addWidget(self.map_view, 1)
+        map_layout.addWidget(self.map_view, 1)
 
-        self.statusBar().showMessage("Карта подгружается при просмотре. Скачивание нужно только для работы без связи.")
-        self.setup_toolbar(layout)
+        self.statusBar().showMessage("Дважды нажмите на карту, чтобы добавить точку.", 8000)
         remote = getattr(self.data_manager.api, "remote", self.data_manager.api)
         identity = getattr(remote, "identity", None)
         if identity:
             self.tabs = QTabWidget()
-            self.takeCentralWidget()
-            self.tabs.addTab(central_widget, "Карта")
+            self.tabs.addTab(map_page, "Карта")
             self.users_tab = UsersTab(remote, self)
             self.profile_tab = ProfileTab(remote, self)
             self.server_tab = ServerSettingsTab(remote, self)
@@ -302,25 +359,49 @@ class MapApp(QMainWindow):
             self.tabs.addTab(self.server_tab, "Настройки сервера")
             for panel in (self.users_tab, self.profile_tab, self.server_tab):
                 panel.session_ended.connect(self.end_session)
+                panel.identity_changed.connect(self.refresh_account_access)
             self.tabs.tabBar().hide()
-            self.tabs.currentChanged.connect(lambda index: self.users_tab.load_users() if index == 1 else None)
-            self.setCentralWidget(self.tabs)
-            self.normal_menu = self.menuBar().addMenu("Меню")
+            self.tabs.currentChanged.connect(self.account_page_changed)
+            layout.addWidget(self.tabs, 1)
             self.normal_menu.addAction("Карта", lambda: self.tabs.setCurrentIndex(0))
             self.normal_menu.addAction("Профиль", lambda: self.tabs.setCurrentWidget(self.profile_tab))
             self.normal_menu.addAction("Точки на карте", self.show_point_search)
             self.normal_menu.addAction("Карты и синхронизация", self.show_maps_menu)
-            self.normal_menu.addSeparator()
-            self.normal_menu.addAction("Выйти / сменить сервер", self.logout)
-            self.admin_menu = self.menuBar().addMenu("Админ-меню")
+            self.admin_menu = self.normal_menu.addSection("Администрирование")
             self.admin_menu.addAction("Пользователи", lambda: self.tabs.setCurrentWidget(self.users_tab))
             self.admin_menu.addAction("Настройки сервера", lambda: self.tabs.setCurrentWidget(self.server_tab))
-            self.admin_menu.menuAction().setVisible(identity.get("role") == "admin")
-            self.tabs.setTabVisible(1, identity.get("role") == "admin")
-            self.tabs.setTabVisible(3, identity.get("role") == "admin")
-            logout = QPushButton("Выйти · " + ("Администратор" if identity.get("internal") else identity["login"]))
-            logout.clicked.connect(self.logout)
-            self.statusBar().addPermanentWidget(logout)
+            self.normal_menu.addSeparator()
+            self.normal_menu.addAction("Выйти / сменить сервер", self.logout)
+            self.refresh_account_access()
+        else:
+            layout.addWidget(map_page, 1)
+            self.normal_menu.addAction("Карты и синхронизация", self.show_maps_menu)
+            self.normal_menu.addAction("Сменить подключение", self.open_settings)
+
+    def refresh_account_access(self):
+        if getattr(self, "users_tab", None) is None:
+            return
+        remote = getattr(self.data_manager.api, "remote", self.data_manager.api)
+        identity = remote.identity or {}
+        allowed = identity.get("role") == "admin"
+        if not allowed and self.tabs.currentWidget() in (self.users_tab, self.server_tab):
+            self.tabs.setCurrentIndex(0)
+        self.admin_menu.setVisible(allowed)
+        self.tabs.setTabVisible(1, allowed)
+        self.tabs.setTabVisible(3, allowed)
+        self.workspace_menu_button.setText("Меню")
+        account_name = "Администратор" if identity.get("internal") else identity.get("login", "")
+        self.workspace_menu_button.setToolTip("Учётная запись: " + account_name)
+        self.normal_menu.set_active(self.tabs.tabText(self.tabs.currentIndex()))
+        if self.normal_menu.isVisible():
+            self.normal_menu.place()
+
+    def account_page_changed(self, index):
+        self.normal_menu.set_active(self.tabs.tabText(index))
+        if index == self.tabs.indexOf(self.users_tab):
+            self.users_tab.load_users()
+        elif index == 0:
+            self.map_view.page().runJavaScript("updateMapSize();")
 
     def show_point_search(self):
         dialog = QDialog(self)
@@ -338,13 +419,16 @@ class MapApp(QMainWindow):
             for point in sorted(points, key=lambda p: (p.get("name") or "").casefold()):
                 text = " ".join(str(point.get(k) or "") for k in ("id", "name", "lat", "lng", "deep", "filters", "debit", "comments")).casefold().replace("ё", "е")
                 if all(term in text for term in terms):
-                    item = QListWidgetItem(f"{point.get('name') or 'Без названия'}\n{point['lat']}, {point['lng']} · {point.get('deep') or '—'} м")
+                    depth = point.get("deep")
+                    depth_text = f"Глубина: {depth} м" if depth not in (None, "") else "Глубина не указана"
+                    item = QListWidgetItem(f"{point.get('name') or 'Без названия'}\n{point['lat']}, {point['lng']} · {depth_text}")
                     item.setData(Qt.UserRole, point); rows.addItem(item)
             count.setText(f"Найдено: {rows.count()} из {len(points)}")
         def select(edit=False):
             item = rows.currentItem()
             if item is None: return
-            point = item.data(Qt.UserRole); dialog.accept(); self.tabs.setCurrentIndex(0)
+            point = item.data(Qt.UserRole); dialog.accept()
+            if hasattr(self, "tabs"): self.tabs.setCurrentIndex(0)
             if edit: self.edit_point(point["id"])
             else: self.focus_map_on(point["lat"], point["lng"])
         query.textChanged.connect(refresh); rows.itemDoubleClicked.connect(lambda _: select())
@@ -357,8 +441,8 @@ class MapApp(QMainWindow):
         dialog = QDialog(self); dialog.setWindowTitle("Карты и синхронизация"); dialog.resize(480, 340)
         layout = QVBoxLayout(dialog)
         api = self.data_manager.api
-        layout.addWidget(QLabel(f"Точек: {len(self.points)} · Ждут отправки: {getattr(api, 'pending_count', 0)}"))
-        for title, action in [("Синхронизация и конфликты", self.show_sync_status), ("Скачанные карты", self.show_offline_stats), ("Скачать видимую область", self.download_visible_area), ("Очистить временный кэш", self.clear_browsing_cache)]:
+        layout.addWidget(QLabel(f"Точек: {len(self.points)} · Ожидают отправки: {getattr(api, 'pending_count', 0)}"))
+        for title, action in [("Синхронизация и конфликты", self.show_sync_status), ("Скачанные карты", self.show_offline_stats), ("Скачать видимую область", self.download_visible_area), ("Удалить скачанную область…", self.remove_offline_area), ("Очистить временный кэш", self.clear_browsing_cache)]:
             button = QPushButton(title); button.clicked.connect(action); layout.addWidget(button)
         dialog.exec_()
 
@@ -399,156 +483,63 @@ class MapApp(QMainWindow):
         self.move(frame_geometry.topLeft())
 
     def setup_toolbar(self, layout):
-        toolbar = QWidget()
-        toolbar_layout = QVBoxLayout(toolbar)
-        toolbar_layout.setContentsMargins(0, 0, 0, 0)
-        toolbar_layout.setSpacing(5)
+        header = QFrame()
+        header.setObjectName("workspaceHeader")
+        header_layout = QHBoxLayout(header)
+        header_layout.setContentsMargins(22, 14, 22, 14)
+        header_layout.setSpacing(10)
+        mark = QLabel()
+        mark.setObjectName("brandMark")
+        mark.setAlignment(Qt.AlignCenter)
+        mark.setFixedSize(44, 44)
+        mark.setPixmap(QIcon(str(Path(RESOURCES_DIR) / "assets" / "ico.ico")).pixmap(44, 44))
+        header_layout.addWidget(mark)
+        brand = QVBoxLayout()
+        brand.setSpacing(1)
+        name = QLabel("Intaract Map")
+        name.setObjectName("brandName")
+        caption = QLabel("Рабочее пространство")
+        caption.setObjectName("brandCaption")
+        brand.addWidget(name)
+        brand.addWidget(caption)
+        header_layout.addLayout(brand)
+        header_layout.addStretch()
 
-        point_tools_layout = QHBoxLayout()
-        exchange_tools_layout = QHBoxLayout()
-        map_tools_layout = QHBoxLayout()
-        point_tools_layout.setContentsMargins(0, 0, 0, 0)
-        exchange_tools_layout.setContentsMargins(0, 0, 0, 0)
-        map_tools_layout.setContentsMargins(0, 0, 0, 0)
+        self.btn_add_point = QPushButton()
+        self.btn_add_point.setObjectName("primary")
+        self.btn_add_point.setText("Добавить точку")
+        self.btn_add_point.clicked.connect(self.prompt_coordinates)
+        self.btn_add_point.setToolTip("Введите координаты точки. Для добавления на карте дважды нажмите в нужном месте.")
+        header_layout.addWidget(self.btn_add_point)
 
-        self.btn_add_point = QPushButton("Добавить точку")
-        self.btn_add_point.clicked.connect(self.enable_add_point_mode)
-        self.btn_add_point_by_coords = QPushButton("Добавить по координатам")
-        self.btn_add_point_by_coords.clicked.connect(self.prompt_coordinates)
-        self.btn_del_point = QPushButton("Удалить выбранные точки")
-        self.btn_del_point.clicked.connect(self.remove_selected_points)
-        self.btn_edit_point = QPushButton("Изменить выбранную точку")
-        self.btn_edit_point.clicked.connect(self.request_point_edit)
-        self.btn_export_points = QPushButton("Экспорт данных")
-        self.btn_export_points.clicked.connect(self.export_points)
-        self.btn_export_points.setToolTip(
-            "ZIP/RAR: точки и файлы. GDDF: только точки."
-        )
-        self.btn_import_points = QPushButton("Импорт данных")
-        self.btn_import_points.clicked.connect(self.import_points)
-        self.btn_import_points.setToolTip(
-            "Импорт ZIP/RAR-архива с файлами или обычного GDDF."
-        )
-        self.btn_import_measurements = QPushButton("Импорт замеров")
-        self.btn_import_measurements.clicked.connect(self.import_measurement_files_dialog)
-        self.btn_import_measurements.setToolTip(
-            "Разбор файлов .gis, .las, .car через ИИ с проверкой перед сохранением."
-        )
-        self.btn_show_last_import = QPushButton("Показать импорт")
-        self.btn_show_last_import.clicked.connect(self.show_last_imported_points)
-        self.btn_show_last_import.setToolTip(
-            "Выделить и приблизить точки, добавленные последним импортом."
-        )
-        self.btn_assistant = QPushButton("ИИ-помощник")
+        self.btn_assistant = QPushButton("Помощник ИИ")
         self.btn_assistant.clicked.connect(self.open_assistant)
+        header_layout.addWidget(self.btn_assistant)
 
-        self.btn_download_map = QPushButton("Скачать офлайн-карту")
-        self.btn_download_map.clicked.connect(self.download_offline_map)
+        data_button = MenuButton("Данные")
+        data_button.setStyleSheet("QPushButton { padding-right: 28px; }")
+        data_menu = NavigationPopup(self, data_button, "Данные")
+        self.data_menu, self.data_menu_button = data_menu, data_button
+        data_menu.addAction("Импорт точек и архивов…", self.import_points)
+        data_menu.addAction("Импорт замеров через ИИ…", self.import_measurement_files_dialog)
+        data_menu.addAction("Показать последний импорт", self.show_last_imported_points)
+        data_menu.addSeparator()
+        data_menu.addAction("Экспорт данных…", self.export_points)
+        data_menu.addSeparator()
+        data_menu.addAction("Изменить выбранную точку…", self.request_point_edit)
+        data_menu.addAction("Удалить выбранные точки…", self.remove_selected_points)
+        header_layout.addWidget(data_button)
 
-        self.btn_download_visible = QPushButton("Скачать видимую область")
-        self.btn_download_visible.clicked.connect(self.download_visible_area)
-
-        self.btn_offline_stats = QPushButton("Скачанные карты")
-        self.btn_offline_stats.clicked.connect(self.show_offline_stats)
-
-        self.btn_delete_area = QPushButton("Удалить область из кэша")
-        self.btn_delete_area.clicked.connect(self.remove_offline_area)
-        self.btn_clear_browsing_cache = QPushButton("Очистить временный кэш")
-        self.btn_clear_browsing_cache.setToolTip("Кэш просмотра — до 200 МБ, старые фрагменты удаляются автоматически. Скачанные области и точки сохранятся.")
-        self.btn_clear_browsing_cache.clicked.connect(self.clear_browsing_cache)
-        self.btn_settings = QPushButton("Сменить подключение")
-        self.btn_settings.clicked.connect(self.open_settings)
-
-        point_buttons = [
-            self.btn_add_point,
-            self.btn_add_point_by_coords,
-            self.btn_del_point,
-            self.btn_edit_point,
-        ]
-        exchange_buttons = [
-            self.btn_export_points,
-            self.btn_import_points,
-            self.btn_import_measurements,
-            self.btn_show_last_import,
-            self.btn_assistant,
-        ]
-        map_buttons = [
-            self.btn_download_map,
-            self.btn_download_visible,
-            self.btn_offline_stats,
-            self.btn_delete_area,
-            self.btn_clear_browsing_cache,
-            self.btn_settings,
-        ]
-
-        def button_style(background, hover, text="#ffffff", border=None):
-            border = border or background
-            return f"""
-QPushButton {{
-    padding: 8px 12px;
-    background: {background};
-    color: {text};
-    border: 1px solid {border};
-    border-radius: 6px;
-    font-weight: bold;
-}}
-QPushButton:hover {{
-    background-color: {hover};
-}}
-QPushButton:pressed {{
-    background-color: {hover};
-}}
-"""
-
-        primary_style = button_style("#2563eb", "#1d4ed8")
-        danger_style = button_style("#dc2626", "#b91c1c")
-        secondary_style = button_style("#f8fafc", "#eef2ff", "#1f2937", "#d8e0ea")
-
-        for btn in point_buttons + exchange_buttons + map_buttons:
-            btn.setMinimumHeight(35)
-            btn.setMinimumWidth(150)
-            btn.setCursor(Qt.PointingHandCursor)
-            btn.setStyleSheet(primary_style)
-
-        self.btn_del_point.setStyleSheet(danger_style)
-        self.btn_delete_area.setStyleSheet(danger_style)
-        for btn in map_buttons:
-            if btn is not self.btn_delete_area:
-                btn.setStyleSheet(secondary_style)
-
-        section_label_style = """
-QLabel {
-    color: #475569;
-    font-weight: 700;
-    padding: 2px 0 0 2px;
-}
-"""
-        point_label = QLabel("Точки")
-        point_label.setStyleSheet(section_label_style)
-        exchange_label = QLabel("Импорт и экспорт")
-        exchange_label.setStyleSheet(section_label_style)
-        map_label = QLabel("Карта · Онлайн-просмотр без скачивания · Временный кэш до 200 МБ")
-        map_label.setStyleSheet(section_label_style)
-
-        for btn in point_buttons:
-            point_tools_layout.addWidget(btn)
-        point_tools_layout.addStretch()
-
-        for btn in exchange_buttons:
-            exchange_tools_layout.addWidget(btn)
-        exchange_tools_layout.addStretch()
-
-        for btn in map_buttons:
-            map_tools_layout.addWidget(btn)
-        map_tools_layout.addStretch()
-
-        toolbar_layout.addWidget(point_label)
-        toolbar_layout.addLayout(point_tools_layout)
-        toolbar_layout.addWidget(exchange_label)
-        toolbar_layout.addLayout(exchange_tools_layout)
-        toolbar_layout.addWidget(map_label)
-        toolbar_layout.addLayout(map_tools_layout)
-        layout.addWidget(toolbar)
+        self.workspace_menu_button = MenuButton("Меню")
+        self.workspace_menu_button.setObjectName("quiet")
+        self.workspace_menu_button.setMaximumWidth(220)
+        self.workspace_menu_button.setStyleSheet("QPushButton { padding-right: 28px; }")
+        self.normal_menu = NavigationPopup(self, self.workspace_menu_button, "Рабочее пространство")
+        header_layout.addWidget(self.workspace_menu_button)
+        for button in (self.btn_add_point, self.btn_assistant, data_button, self.workspace_menu_button):
+            button.setCursor(Qt.PointingHandCursor)
+            button.setMinimumHeight(38)
+        layout.addWidget(header)
 
     def open_assistant(self, checked=False, *, attachments=None):
         dialog = AssistantDialog(self.data_manager.api, self, history_path=self.data_manager.data_path / "assistant_history.json")
@@ -613,8 +604,8 @@ QLabel {
             "Экспорт данных",
             default_path,
             (
-                "GDDF — архив с точками и файлами (*.zip *.rar);;"
-                "Старый формат — data.db и файлы (*.zip *.rar);;"
+                "GDDF: архив с точками и файлами (*.zip *.rar);;"
+                "Старый формат: data.db и файлы (*.zip *.rar);;"
                 "Geo Drilling Data Format - только точки (*.gddf);;"
                 "Все файлы (*)"
             ),
@@ -876,31 +867,14 @@ QLabel {
         return self.current_zoom
 
     def _set_add_point_button_active(self, active: bool) -> None:
-        background = "#1d4ed8" if active else "#2563eb"
-        hover = "#1e40af" if active else "#1d4ed8"
-        self.btn_add_point.setStyleSheet(
-            f"""
-            QPushButton {{
-                padding: 8px 12px;
-                background: {background};
-                color: white;
-                border: 1px solid {background};
-                border-radius: 6px;
-                font-weight: bold;
-                width: 100%;
-            }}
-            QPushButton:hover {{
-                background-color: {hover};
-            }}
-            QPushButton:pressed {{
-                background-color: {hover};
-            }}
-        """
-        )
+        self.btn_add_point.setChecked(active)
+        self.btn_add_point.setText("Отменить добавление" if active else "Добавить точку")
 
     def enable_add_point_mode(self):
+        if hasattr(self, "tabs"):
+            self.tabs.setCurrentIndex(0)
         if not self.point_mode:
-            self.statusBar().showMessage("Режим добавления: кликните на карту")
+            self.statusBar().showMessage("Нажмите на карту, чтобы добавить точку.")
             self.point_mode = True
             self.map_view.page().runJavaScript("enableClickHandler();")
             self._set_add_point_button_active(True)
@@ -911,23 +885,47 @@ QLabel {
         if not self.point_mode:
             return
 
-        if self.point_dialog_open:
-            self.statusBar().showMessage("Сначала сохраните или закройте текущую форму точки")
+        if self.focus_point_dialog():
             return
 
         self._open_point_dialog(lat, lng, via_map_click=True)
 
     def add_point_from_double_click(self, lat, lng):
-        if not self.point_dialog_open:
-            self._open_point_dialog(lat, lng, via_map_click=True)
+        self._open_point_dialog(lat, lng, via_map_click=True)
+
+    def focus_point_dialog(self):
+        if self.active_point_dialog is None:
+            return False
+        if self.active_point_dialog.isMinimized():
+            self.active_point_dialog.showNormal()
+        self.active_point_dialog.raise_()
+        self.active_point_dialog.activateWindow()
+        return True
+
+    def track_point_dialog(self, dialog):
+        self.active_point_dialog = dialog
+        self.point_dialog_open = True
+        dialog.closed.connect(lambda: self.release_point_dialog(dialog))
+
+    def release_point_dialog(self, dialog):
+        if self.active_point_dialog is dialog:
+            self.active_point_dialog = None
+            self.point_dialog_open = False
+        if self.dialog_window is dialog:
+            self.dialog_window = None
+        if self.edit_dialog is dialog:
+            self.edit_dialog = None
 
     def edit_point(self, point_id):
+        if self.focus_point_dialog():
+            return
         point = next((p for p in self.points if p.get("id") == point_id), None)
         if not point:
             QMessageBox.warning(self, "Редактирование", "Точка не найдена")
             return
 
         self.edit_dialog = DialogWindow(self, point)
+        self.track_point_dialog(self.edit_dialog)
         self.edit_dialog.dataSubmitted.connect(
             lambda data, pid=point_id: self.process_point_edit(pid, data)
         )
@@ -972,7 +970,7 @@ QLabel {
         self.map_view.page().runJavaScript(js_code)
         if self.point_mode:
             self.statusBar().showMessage(
-                f"Добавлена точка: {new_point['name']}. Кликните на карту для следующей точки"
+                f"Добавлена точка: {new_point['name']}. Нажмите на карту, чтобы добавить следующую точку."
             )
         else:
             self.statusBar().showMessage(
@@ -980,7 +978,7 @@ QLabel {
             )
         self.point_dialog_was_saved = True
         self.points = self.data_manager.current_data
-        if hasattr(self, "dialog_window"):
+        if self.dialog_window is not None:
             self.dialog_window.close()
 
     def focus_map_on(self, lat, lng):
@@ -988,12 +986,12 @@ QLabel {
         self.map_view.page().runJavaScript(js_code)
 
     def _open_point_dialog(self, lat, lng, via_map_click=False):
-        if self.point_dialog_open:
+        if self.focus_point_dialog():
             return
 
         self.point_dialog_was_saved = False
-        self.point_dialog_open = True
-        self.dialog_window = DialogWindow(self)
+        self.dialog_window = DialogWindow(self, coordinates=(lat, lng))
+        self.track_point_dialog(self.dialog_window)
         self.dialog_window.dataSubmitted.connect(
             lambda data: self.process_point_data(lat, lng, data)
         )
@@ -1054,7 +1052,7 @@ QLabel {
             self.statusBar().showMessage(
                 f"Данные точки '{saved_point.get('name')}' обновлены"
             )
-            if hasattr(self, "edit_dialog"):
+            if self.edit_dialog is not None:
                 self.edit_dialog.close()
         else:
             QMessageBox.warning(self, "Редактирование", "Не удалось обновить точку")
@@ -1066,6 +1064,8 @@ QLabel {
         self._set_add_point_button_active(False)
 
     def prompt_coordinates(self):
+        if self.focus_point_dialog():
+            return
         dialog = QDialog(self)
         dialog.setWindowTitle("Добавить точку по координатам")
         dialog.setFixedSize(360, 220)
@@ -1137,7 +1137,7 @@ QLabel {
                 QMessageBox.warning(
                     self,
                     "Неверные координаты",
-                    "Широта должна быть в диапазоне [-90; 90], долгота — [-180; 180]",
+                    "Укажите широту от -90 до 90 и долготу от -180 до 180.",
                 )
                 return
 
@@ -1283,20 +1283,20 @@ QLabel {
 
         progress_dialog = QDialog(self)
         if is_visible_area:
-            progress_dialog.setWindowTitle("Загрузка видимой области Карта")
+            progress_dialog.setWindowTitle("Загрузка выбранной области")
         else:
-            progress_dialog.setWindowTitle("Загрузка офлайн-карты Карта")
+            progress_dialog.setWindowTitle("Сохранение карты на устройстве")
 
         progress_dialog.setFixedSize(400, 150)
         progress_layout = QVBoxLayout(progress_dialog)
 
         if is_visible_area:
             progress_label = QLabel(
-                f"Загрузка видимой области ({len(zoom_levels)} zoom слоев)..."
+                f"Сохранение выбранной области. Уровней масштаба: {len(zoom_levels)}."
             )
         else:
             progress_label = QLabel(
-                f"Загрузка тайлов Карта ({len(zoom_levels)} zoom слоев)..."
+                f"Сохранение карты. Уровней масштаба: {len(zoom_levels)}."
             )
         progress_layout.addWidget(progress_label)
 
@@ -1304,7 +1304,7 @@ QLabel {
         progress_bar.setRange(0, 100)
         progress_layout.addWidget(progress_bar)
 
-        progress_text = QLabel("Подготовка к загрузке...")
+        progress_text = QLabel("Подготовка к загрузке…")
         progress_layout.addWidget(progress_text)
 
         cancel_btn = QPushButton("Отмена")
@@ -1376,7 +1376,7 @@ QLabel {
     def show_offline_stats(self):
         stats = self.tile_manager.get_stats()
         if not stats["tilesets"]:
-            QMessageBox.information(self, "Скачанные карты", "Нет скачанных областей. Приблизьте нужный участок и нажмите «Скачать офлайн-карту».")
+            QMessageBox.information(self, "Скачанные карты", "Сохранённых областей пока нет. Найдите нужный участок и нажмите «Скачать офлайн-карту».")
             return
         name, ok = QInputDialog.getItem(self, "Карты на устройстве", f"Сохранено областей: {len(stats['tilesets'])}, {stats['total_size_mb']} МБ. Выберите область для просмотра:", sorted(stats["tilesets"]), 0, False)
         if ok and name:
@@ -1386,7 +1386,7 @@ QLabel {
 
     def remove_offline_area(self):
         if not self.tile_manager.offline_tilesets:
-            QMessageBox.information(self, "Удаление области", "Нет сохраненных областей")
+            QMessageBox.information(self, "Удаление области", "Сохранённых областей пока нет.")
             return
 
         available_areas = sorted(self.tile_manager.offline_tilesets.keys())
@@ -1444,12 +1444,12 @@ QLabel {
     def force_offline_mode(self):
         self.current_mode = "offline"
         self.map_view.page().runJavaScript("switchToOfflineLayer(true);")
-        self.statusBar().showMessage("Карта - Офлайн режим активирован")
+        self.statusBar().showMessage("Включён просмотр карты без сети.")
 
     def force_online_mode(self):
         self.current_mode = "online"
         self.map_view.page().runJavaScript("switchToOnlineLayer();")
-        self.statusBar().showMessage(f"{self.online_basemap['name']} - Онлайн режим активирован")
+        self.statusBar().showMessage(f"Онлайн-карта: {self.online_basemap['name']}.")
 
     def clear_browsing_cache(self):
         self.map_view.page().runJavaScript("""

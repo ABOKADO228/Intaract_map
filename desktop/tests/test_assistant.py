@@ -128,6 +128,30 @@ class AssistantTest(unittest.TestCase):
         self.ask()
         self.assertTrue(self.dialog.apply.isEnabled())
 
+    def test_provider_comes_from_server_and_filled_fields_do_not_claim_success(self):
+        self.dialog.model.clear()
+        model = "gpt://new-folder/qwen4-35b-a3b"
+        self.dialog.show_status({"provider":"https://ai.api.cloud.yandex.net/v1", "model":model})
+        self.assertIn("Yandex AI Studio", self.dialog.provider.text())
+        self.assertIn("https://ai.api.cloud.yandex.net/v1", self.dialog.provider.text())
+        self.assertEqual(self.dialog.model.text(), model)
+        self.assertNotIn("ИИ подключён", self.dialog.status.text())
+        self.dialog.model.setText("gpt://another-folder/qwen4-35b-a3b")
+        self.dialog.show_status({"provider":"https://ai.api.cloud.yandex.net/v1", "model":model})
+        self.assertIn("another-folder", self.dialog.model.text())
+
+    def test_yandex_model_with_openai_server_does_not_send_key_to_wrong_provider(self):
+        self.dialog.model.setText("gpt://new-folder/qwen4-35b-a3b")
+        self.dialog.prompt.setPlainText("Проверь данные")
+        self.dialog.ask()
+        self.api.ai_chat.assert_not_called()
+        self.assertEqual(self.dialog.tabs.currentIndex(), 2)
+        self.assertIn("MAP_AI_BASE_URL", self.dialog.status.text())
+        self.dialog.show_status({"provider":"https://ai.api.cloud.yandex.net/v1", "model":""})
+        self.dialog.ask()
+        self.wait_finished()
+        self.api.ai_chat.assert_called_once()
+
     def test_close_during_request_keeps_worker_alive(self):
         release = threading.Event()
         self.api.ai_chat.side_effect = lambda *args, **kwargs: (release.wait(3), {"demo":True,"answer":"ok","points":[]})[1]

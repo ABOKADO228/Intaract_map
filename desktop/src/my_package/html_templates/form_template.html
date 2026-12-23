@@ -1,70 +1,74 @@
 <!DOCTYPE html>
-<html>
+<html lang="ru">
 <head>
     <meta charset="utf-8">
-    <title>Форма ввода данных</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Точка на карте</title>
     <link rel="stylesheet" href="assets/css/form.css">
 </head>
 <body>
     <div class="form-container">
-        <h2 id="form-title">Добавление новой точки</h2>
-
+        <header class="form-header">
+            <span class="eyebrow">ТОЧКА НА КАРТЕ</span>
+            <h1 id="form-title">Новая точка</h1>
+            <p id="form-coordinates" class="coordinates" hidden></p>
+        </header>
         <form id="pointForm">
-            <div class="form-group">
-                <label for="name">Название точки:</label>
-                <input type="text" id="name" name="name" required placeholder="Введите название точки">
-            </div>
-
-            <div class="form-group">
-                <label for="deep">Глубина:</label>
-                <input type="text" id="deep" name="deep" placeholder="Введите глубину">
-            </div>
-
-            <div class="form-group">
-                <label for="filters">Фильтры:</label>
-                <input type="text" id="filters" name="filters" placeholder="Введите информацию о фильтрах">
-            </div>
-
-            <div class="form-group">
-                <label for="debit">Дебит:</label>
-                <input type="text" id="debit" name="debit" placeholder="Введите значение дебита">
-            </div>
-
-            <div class="form-group">
-                <label for="comments">Комментарии:</label>
-                <textarea id="comments" name="comments" placeholder="Дополнительные комментарии"></textarea>
-            </div>
-
-            <div class="form-group">
-                <label>Цвет маркера:</label>
-                <div class="color-picker">
-                    <div class="color-option selected" style="background-color: #4361ee;" data-color="#4361ee"></div>
-                    <div class="color-option" style="background-color: #ff4757;" data-color="#ff4757"></div>
-                    <div class="color-option" style="background-color: #2ed573;" data-color="#2ed573"></div>
-                    <div class="color-option" style="background-color: #ffa502;" data-color="#ffa502"></div>
-                    <div class="color-option" style="background-color: #a55eea;" data-color="#a55eea"></div>
-                    <input type="hidden" id="color" name="color" value="#4361ee">
+            <main class="form-fields">
+                <div class="form-group">
+                    <label for="name">Название <span class="required" aria-label="обязательное поле">*</span></label>
+                    <input type="text" id="name" name="name" required placeholder="Например, Скважина № 5" autocomplete="off">
                 </div>
-            </div>
-
-            <div class="form-group">
-                <label>Прикрепленные файлы:</label>
-                <div class="file-upload" id="fileUpload">
-                    <p>Нажмите для выбора файлов или перетащите их сюда</p>
-                    <input type="file" id="fileInput" multiple class="hidden">
+                <div class="field-row">
+                    <div class="form-group">
+                        <label for="deep">Глубина, м</label>
+                        <input type="text" id="deep" name="deep" placeholder="Например, 42">
+                    </div>
+                    <div class="form-group">
+                        <label for="debit">Дебит</label>
+                        <input type="text" id="debit" name="debit" placeholder="Например, 3,2">
+                    </div>
                 </div>
-                <div class="file-list" id="fileList"></div>
-            </div>
-
-            <button id="submit-btn" type="submit" class="submit-btn">
-                Добавить точку
-            </button>
+                <div class="form-group">
+                    <label for="filters">Фильтры</label>
+                    <input type="text" id="filters" name="filters" placeholder="Интервалы и описание фильтров">
+                </div>
+                <div class="form-group">
+                    <label for="comments">Комментарий</label>
+                    <textarea id="comments" name="comments" rows="3" placeholder="Что важно знать об этой точке"></textarea>
+                </div>
+                <div class="form-group">
+                    <label>Цвет метки</label>
+                    <div class="color-picker" role="group" aria-label="Цвет метки">
+                        <button type="button" class="color-option selected" style="--swatch:#4361ee" data-color="#4361ee" aria-label="Синий" aria-pressed="true"></button>
+                        <button type="button" class="color-option" style="--swatch:#ff4757" data-color="#ff4757" aria-label="Красный" aria-pressed="false"></button>
+                        <button type="button" class="color-option" style="--swatch:#2ed573" data-color="#2ed573" aria-label="Зелёный" aria-pressed="false"></button>
+                        <button type="button" class="color-option" style="--swatch:#ffa502" data-color="#ffa502" aria-label="Оранжевый" aria-pressed="false"></button>
+                        <button type="button" class="color-option" style="--swatch:#a55eea" data-color="#a55eea" aria-label="Фиолетовый" aria-pressed="false"></button>
+                        <button type="button" class="color-option" style="--swatch:#00d2d3" data-color="#00d2d3" aria-label="Бирюзовый" aria-pressed="false"></button>
+                        <label class="custom-color" title="Выбрать свой цвет"><input id="customColor" type="color" value="#4361ee" aria-label="Свой цвет"><span>Свой</span></label>
+                        <input type="hidden" id="color" name="color" value="#4361ee">
+                    </div>
+                </div>
+                <section class="form-group attachments" aria-label="Вложения">
+                    <label>Вложения</label>
+                    <button type="button" class="file-upload" id="fileUpload">
+                        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="m8 13 6-6a3 3 0 0 1 4 4l-8 8a5 5 0 0 1-7-7l9-9"/></svg>
+                        <span><strong>Прикрепить файлы</strong><small>Или перетащите их сюда</small></span>
+                    </button>
+                    <input type="file" id="fileInput" multiple hidden>
+                    <div class="file-list" id="fileList"></div>
+                </section>
+                <p id="form-message" class="form-message" role="status" hidden></p>
+            </main>
+            <footer class="form-actions">
+                <button id="cancel-btn" type="button" class="cancel-btn">Отмена</button>
+                <button id="submit-btn" type="submit" class="submit-btn">Добавить точку</button>
+            </footer>
         </form>
     </div>
-
-    <script type="text/javascript" src="qrc:///qtwebchannel/qwebchannel.js"></script>
+    <script src="qrc:///qtwebchannel/qwebchannel.js"></script>
     <!-- {{INITIAL_DATA}} -->
     <script src="assets/js/form.js"></script>
-
 </body>
 </html>

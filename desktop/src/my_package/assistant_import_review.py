@@ -63,7 +63,7 @@ class ImportReview(QFrame):
         self.apply.setObjectName("primary")
         self.apply.clicked.connect(self.apply_requested)
         buttons.addWidget(self.apply)
-        refresh = QPushButton("Проверить дубли")
+        refresh = QPushButton("Проверить дубликаты")
         refresh.clicked.connect(self.refresh_requested)
         buttons.addWidget(refresh)
         cancel = QPushButton("Отменить импорт")
@@ -80,7 +80,7 @@ class ImportReview(QFrame):
         layout.setContentsMargins(0, 0, 8, 0)
         layout.setSizeConstraint(QVBoxLayout.SetMinimumSize)
         self.fields, self.actions, self.targets = [], [], []
-        heading = QLabel("Проверьте данные и действия. Координаты — WGS84. После изменения названий проверьте дубли ещё раз.")
+        heading = QLabel("Проверьте данные точек и выберите действия. Укажите координаты в системе WGS84. После изменения названий повторите проверку дубликатов.")
         heading.setWordWrap(True)
         layout.addWidget(heading)
         for warning in plan["warnings"]:
@@ -100,12 +100,12 @@ class ImportReview(QFrame):
             details_layout.addWidget(source)
             notes = []
             if row["previous"]:
-                notes.append("Похожие точки внутри импорта: " + ", ".join(str(int(key[4:]) + 1) for key in row["previous"]))
+                notes.append("Похожие точки в этом импорте: " + ", ".join(str(int(key[4:]) + 1) for key in row["previous"]))
             for point in row["matches"]:
-                notes.append(f"Возможный дубль: {point.get('name') or point['id']}\n"
-                             f"{point['lat']}, {point['lng']} · Глубина: {point.get('deep') or '—'}\n"
-                             f"Фильтры: {point.get('filters') or '—'} · Дебит: {point.get('debit') or '—'}\n"
-                             f"Комментарий: {point.get('comments') or '—'}\nВложения: {', '.join(point['fileNames']) or '—'}")
+                notes.append(f"Возможный дубликат: {point.get('name') or point['id']}\n"
+                             f"{point['lat']}, {point['lng']} · Глубина: {point.get('deep') or 'не указана'}\n"
+                             f"Фильтры: {point.get('filters') or 'не указаны'} · Дебит: {point.get('debit') or 'не указан'}\n"
+                             f"Комментарий: {point.get('comments') or 'нет'}\nВложения: {', '.join(point['fileNames']) or 'нет'}")
             label = QLabel("\n\n".join(notes))
             label.setTextFormat(Qt.PlainText)
             label.setWordWrap(True)

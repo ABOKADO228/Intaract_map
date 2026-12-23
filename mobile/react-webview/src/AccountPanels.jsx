@@ -59,7 +59,7 @@ export function UsersPanel({ session, onIdentity }) {
         } catch (e) { setMessage(e.message); } finally { setBusy(false); }
     }
     function edit(user) { setEditor(user); setLogin(user.login || ''); setPassword(''); setRole(user.role || 'worker'); }
-    return <main className="users-screen map-settings-panel"><header><h2>Пользователи</h2><button disabled={busy} onClick={() => edit({})}>＋ Добавить</button></header>
+    return <main className="users-screen map-settings-panel"><header><h2>Пользователи</h2><button disabled={busy} onClick={() => edit({})}>Новый пользователь</button></header>
         {message && <p role="status" className="map-settings-notice">{message}</p>}
         <label>Поиск пользователя<input value={query} onChange={e => setQuery(e.target.value)} /></label>
         <button disabled={busy} onClick={() => run(async () => {})}>Обновить список</button>

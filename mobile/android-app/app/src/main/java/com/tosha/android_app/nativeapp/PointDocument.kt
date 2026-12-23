@@ -39,6 +39,17 @@ internal object PointDocument {
         pending.put(id, c)
         if (point == null) d.getJSONObject("points").remove(id) else d.getJSONObject("points").put(id, point)
     }
+    fun recolor(d: JSONObject, ids: Set<String>, color: String): Int {
+        require(validPointColor(color)) { "Укажите цвет в формате #RGB или #RRGGBB" }
+        var count = 0
+        for (id in ids) {
+            val current = d.getJSONObject("points").optJSONObject(id) ?: continue
+            if (current.optString("color") == color.trim()) continue
+            change(d, id, current.copyJson().put("color", color.trim()), current.copyJson())
+            count++
+        }
+        return count
+    }
     fun prepare(d: JSONObject, id: String): JSONObject? {
         d.getJSONObject("outbox").optJSONObject(id)?.let { return it.copyJson() }
         val c = d.getJSONObject("pending").optJSONObject(id) ?: return null

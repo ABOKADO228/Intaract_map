@@ -143,8 +143,7 @@ private fun pointFeatures(document: JSONObject): FeatureCollection = FeatureColl
         val p = raw as JSONObject
         Feature.fromGeometry(Point.fromLngLat(p.getDouble("lng"), p.getDouble("lat"))).also {
             it.addStringProperty("pointId", p.getString("id")); it.addStringProperty("name", p.textValue("name"))
-            val color = p.optString("color", "#4361ee")
-            it.addStringProperty("color", if (Regex("#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?").matches(color)) color else "#4361ee")
+            it.addStringProperty("color", expandedPointColor(p.optString("color")))
         }
     }
 )

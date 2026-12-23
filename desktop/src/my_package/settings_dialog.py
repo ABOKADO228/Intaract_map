@@ -16,7 +16,7 @@ class ConnectionCheck(QThread):
     def run(self):
         try:
             self.api.request("GET", "/health", timeout=(4, 8), allow_redirects=False)
-            self.result.emit("Подключение работает. Можно сохранить настройки.")
+            self.result.emit("Соединение с сервером установлено. Сохраните настройки.")
         except ApiError as error:
             self.result.emit(str(error))
 
@@ -41,13 +41,13 @@ class SettingsDialog(QDialog):
         self.server_token = QLineEdit(settings.get("server_token", ""))
         self.server_token.setEchoMode(QLineEdit.Password)
         form.addRow("Адрес сервера", self.server_url)
-        self.server_token.setPlaceholderText("Обязательный пароль сервера")
+        self.server_token.setPlaceholderText("Введите пароль сервера")
         form.addRow("Пароль сервера", self.server_token)
         layout.addLayout(form)
         self.remember = QCheckBox("Запомнить пароль сервера")
         self.remember.setChecked(settings.get("remember_keys", False))
         layout.addWidget(self.remember)
-        privacy = QLabel("Адрес сохраняется всегда. Пароль сохраняется локально без шифрования только по этой галочке. Ключ ИИ настраивается отдельно.")
+        privacy = QLabel("Адрес сервера сохраняется автоматически. Если включить «Запомнить пароль сервера», пароль будет сохранён на устройстве без шифрования. API-ключ ИИ указывается в настройках помощника.")
         privacy.setWordWrap(True)
         layout.addWidget(privacy)
         self.check_button = QPushButton("Проверить сервер")
@@ -56,7 +56,7 @@ class SettingsDialog(QDialog):
         self.status = QLabel("")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        help_text = QLabel("<b>Как подключиться</b><br>1. Получите адрес сервера и пароль у администратора.<br>2. Введите их в поля выше и нажмите «Проверить сервер».<br>3. Сохраните настройки и перезапустите приложение.<br><br><b>Как обновить пароль</b><br>Получите новый пароль у администратора, замените его здесь, сохраните настройки и перезапустите приложение.<br><br>Не удаётся подключиться? Проверьте адрес и пароль. Если ошибка повторяется, обратитесь к администратору.")
+        help_text = QLabel("<b>Как подключиться</b><br>1. Получите адрес сервера и пароль у администратора.<br>2. Введите их в поля выше и нажмите «Проверить сервер».<br>3. Сохраните настройки и перезапустите приложение.<br><br><b>Как обновить пароль</b><br>Получите новый пароль у администратора, замените его здесь, сохраните настройки и перезапустите приложение.<br><br>Если подключение не установлено, проверьте адрес и пароль. Если ошибка повторяется, обратитесь к администратору.")
         help_text.setOpenExternalLinks(True)
         help_text.setWordWrap(True)
         help_text.setMinimumHeight(help_text.heightForWidth(530))
@@ -80,7 +80,7 @@ class SettingsDialog(QDialog):
         try:
             url = normalize_server_url(self.server_url.text())
             if not self.server_token.text().strip():
-                raise ValueError("Укажите обязательный пароль сервера.")
+                raise ValueError("Введите пароль сервера.")
         except ValueError as error:
             self.status.setText(str(error))
             return
@@ -106,7 +106,7 @@ class SettingsDialog(QDialog):
     def save(self):
         try:
             if not self.server_token.text().strip():
-                raise ValueError("Укажите обязательный пароль сервера.")
+                raise ValueError("Введите пароль сервера.")
             settings = {"server_url": normalize_server_url(self.server_url.text()), "server_token": self.server_token.text().strip(),
                         "carto_key": self.settings.get("carto_key", ""), "remember_keys": self.remember.isChecked()}
             save_settings(self.path, settings)

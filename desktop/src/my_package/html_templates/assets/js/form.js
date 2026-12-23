@@ -2,6 +2,36 @@ var dialogBridge = null;
 var selectedFiles = [];
 var existingFiles = [];
 var initialFormData = window.initialFormData || null;
+var pendingFileReads = 0;
+var submitting = false;
+
+function showFormMessage(message) {
+    const element = document.getElementById('form-message');
+    element.textContent = message;
+    element.hidden = !message;
+}
+
+function refreshSubmitState() {
+    document.getElementById('submit-btn').disabled = pendingFileReads > 0 || submitting;
+    document.getElementById('cancel-btn').disabled = submitting;
+}
+
+function setFormColor(value) {
+    let color = String(value || '').trim().toLowerCase();
+    if (/^#[0-9a-f]{3}$/.test(color)) color = '#' + color.slice(1).split('').map(c => c + c).join('');
+    if (!/^#[0-9a-f]{6}$/.test(color)) color = '#4361ee';
+    document.getElementById('color').value = color;
+    document.getElementById('customColor').value = color;
+    document.querySelectorAll('.color-option').forEach(function(option) {
+        const selected = option.getAttribute('data-color') === color;
+        option.classList.toggle('selected', selected);
+        option.setAttribute('aria-pressed', String(selected));
+    });
+}
+
+function cancelForm() {
+    if (dialogBridge && !submitting) dialogBridge.cancel();
+}
 
 function escapeHtml(unsafe) {
     return String(unsafe || '')
@@ -22,6 +52,13 @@ document.addEventListener("DOMContentLoaded", function() {
     }
 
     applyInitialData();
+    const coords = window.formCoordinates;
+    if (Array.isArray(coords) && coords.length === 2 && coords.every(value => value !== null && value !== '' && Number.isFinite(Number(value)))) {
+        const label = document.getElementById('form-coordinates');
+        label.textContent = coords.map(value => Number(value).toFixed(6)).join(', ');
+        label.hidden = false;
+    }
+    document.getElementById('name').focus();
 });
 
 function applyInitialData() {
@@ -32,28 +69,19 @@ function applyInitialData() {
     var title = document.getElementById('form-title');
     var submitBtn = document.getElementById('submit-btn');
     if (title) {
-        title.textContent = 'Редактирование точки';
+        title.textContent = 'Изменить точку';
     }
     if (submitBtn) {
         submitBtn.textContent = 'Сохранить изменения';
     }
 
-    document.getElementById('name').value = initialFormData.name || '';
-    document.getElementById('deep').value = initialFormData.deep || '';
-    document.getElementById('filters').value = initialFormData.filters || '';
-    document.getElementById('debit').value = initialFormData.debit || '';
-    document.getElementById('comments').value = initialFormData.comments || '';
+    ['name', 'deep', 'filters', 'debit', 'comments'].forEach(function(field) {
+        const value = initialFormData[field];
+        document.getElementById(field).value = value === undefined || value === null ? '' : value;
+    });
 
     if (initialFormData.color) {
-        var colorInput = document.getElementById('color');
-        colorInput.value = initialFormData.color;
-
-        document.querySelectorAll('.color-option').forEach(function(option) {
-            option.classList.toggle(
-                'selected',
-                option.getAttribute('data-color') === initialFormData.color
-            );
-        });
+        setFormColor(initialFormData.color);
     }
 
     var incomingFiles = [];
@@ -70,12 +98,13 @@ function applyInitialData() {
 // Обработчики цветовых опций
 document.querySelectorAll('.color-option').forEach(function(option) {
     option.addEventListener('click', function() {
-        document.querySelectorAll('.color-option').forEach(function(opt) {
-            opt.classList.remove('selected');
-        });
-        this.classList.add('selected');
-        document.getElementById('color').value = this.getAttribute('data-color');
+        setFormColor(this.getAttribute('data-color'));
     });
+});
+document.getElementById('customColor').addEventListener('input', function() { setFormColor(this.value); });
+document.getElementById('cancel-btn').addEventListener('click', cancelForm);
+document.addEventListener('keydown', function(event) {
+    if (event.key === 'Escape') cancelForm();
 });
 
 // Обработчики загрузки файлов
@@ -85,30 +114,30 @@ document.getElementById('fileUpload').addEventListener('click', function() {
 
 document.getElementById('fileUpload').addEventListener('dragover', function(e) {
     e.preventDefault();
-    this.style.borderColor = '#667eea';
-    this.style.background = '#f0f4ff';
+    this.classList.add('drag-over');
 });
 
 document.getElementById('fileUpload').addEventListener('dragleave', function(e) {
     e.preventDefault();
-    this.style.borderColor = '#ddd';
-    this.style.background = '';
+    this.classList.remove('drag-over');
 });
 
 document.getElementById('fileUpload').addEventListener('drop', function(e) {
     e.preventDefault();
-    this.style.borderColor = '#ddd';
-    this.style.background = '';
+    this.classList.remove('drag-over');
     handleFiles(e.dataTransfer.files);
 });
 
 document.getElementById('fileInput').addEventListener('change', function(e) {
     handleFiles(e.target.files);
+    this.value = '';
 });
 
 function handleFiles(files) {
     for (let file of files) {
         const reader = new FileReader();
+        pendingFileReads++;
+        refreshSubmitState();
         reader.onload = function(e) {
             selectedFiles.push({
                 fileName: file.name,
@@ -117,6 +146,8 @@ function handleFiles(files) {
             });
             updateFileList();
         };
+        reader.onerror = function() { showFormMessage('Не удалось прочитать файл: ' + file.name); };
+        reader.onloadend = function() { pendingFileReads--; refreshSubmitState(); };
         reader.readAsDataURL(file);
     }
 }
@@ -136,8 +167,8 @@ function updateFileList() {
             const fileItem = document.createElement('div');
             fileItem.className = 'file-item existing';
             fileItem.innerHTML = `
-                <span class="file-name">${safeName}</span>
-                <span class="file-status">(уже прикреплен)</span>
+                <span class="file-name" title="${safeName}">${safeName}</span>
+                <span class="file-status">Сохранён</span>
             `;
             fileList.appendChild(fileItem);
         });
@@ -155,8 +186,8 @@ function updateFileList() {
         const fileItem = document.createElement('div');
         fileItem.className = 'file-item';
         fileItem.innerHTML = `
-            <span class="file-name">${safeName}</span>
-            <button type="button" class="remove-file" data-index="${index}">
+            <span class="file-name" title="${safeName}">${safeName}</span>
+            <button type="button" class="remove-file" data-index="${index}" title="Убрать файл" aria-label="Убрать файл ${safeName}">
                 ×
             </button>
         `;
@@ -176,9 +207,10 @@ function updateFileList() {
 // Обработчик отправки формы
 document.getElementById('pointForm').addEventListener('submit', function(e) {
     e.preventDefault();
+    if (submitting || pendingFileReads > 0) return;
 
     if (!dialogBridge) {
-        alert('Ошибка связи с приложением');
+        showFormMessage('Форма ещё подключается к приложению. Повторите сохранение через секунду.');
         return;
     }
 
@@ -196,11 +228,23 @@ document.getElementById('pointForm').addEventListener('submit', function(e) {
 
     // Проверка обязательных полей
     if (!formData.name.trim()) {
-        alert('Пожалуйста, введите название точки');
+        document.getElementById('name').focus();
+        showFormMessage('Введите название точки.');
         return;
     }
 
-    console.log('Отправка данных формы:', Object.keys(formData));
-    dialogBridge.sendFormData(JSON.stringify(formData));
+    showFormMessage('');
+    submitting = true;
+    refreshSubmitState();
+    try {
+        dialogBridge.sendFormData(JSON.stringify(formData), function() {
+            submitting = false;
+            refreshSubmitState();
+        });
+    } catch (error) {
+        submitting = false;
+        refreshSubmitState();
+        showFormMessage('Не удалось сохранить точку. Повторите попытку.');
+    }
 });
 

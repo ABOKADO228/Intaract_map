@@ -54,7 +54,7 @@ except ImportError as exc:  # pragma: no cover - handled at runtime
     raise SystemExit("PyQt5 не найден. Установите зависимости из requirements.txt.") from exc
 
 def _import_sip_or_alias() -> None:
-    """Импортировать sip, если нужно — зарегистрировать alias из PyQt5."""
+    """Импортировать sip и при необходимости зарегистрировать alias из PyQt5."""
 
     try:
         import sip  # type: ignore
@@ -140,6 +140,7 @@ EXCLUDED_MODULES: list[str] = [
 # Модули приложения, которые PyInstaller не видит из обертки runpy.
 HIDDEN_IMPORTS: list[str] = [
     "qt_runtime",
+    "widget_style",
     "offline_api",
     "config",
     "data_manager",

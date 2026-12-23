@@ -18,6 +18,11 @@ from config import FILE_DIR, RESOURCES_DIR
 
 class DialogBridge(QObject):
     formDataSubmitted = pyqtSignal(dict)
+    cancelRequested = pyqtSignal()
+
+    @pyqtSlot()
+    def cancel(self):
+        self.cancelRequested.emit()
 
     @pyqtSlot(str)
     def sendFormData(self, json_data):
@@ -63,19 +68,24 @@ class DialogWindow(QMainWindow):
     dataSubmitted = pyqtSignal(dict)
     closed = pyqtSignal()
 
-    def __init__(self, parent=None, initial_data: Optional[dict] = None):
+    def __init__(self, parent=None, initial_data: Optional[dict] = None, coordinates=None):
         super().__init__(parent)
         self.setAttribute(Qt.WA_DeleteOnClose)
-        self.setWindowTitle("Point input window")
-        self.resize(550, 950)
+        self.setWindowFlags(Qt.Dialog | Qt.WindowTitleHint | Qt.WindowSystemMenuHint | Qt.WindowCloseButtonHint)
+        self.setWindowTitle("Изменить точку" if initial_data is not None else "Добавить точку")
+        self.setMinimumSize(480, 520)
+        available = self.screen().availableGeometry()
+        self.resize(min(620, available.width() - 64), min(760, available.height() - 64))
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.initial_data = initial_data
+        point = initial_data or {}
+        self.coordinates = coordinates if coordinates is not None else (point.get("lat"), point.get("lng"))
 
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         layout = QVBoxLayout(central_widget)
-        layout.setContentsMargins(5, 5, 5, 5)
-        layout.setSpacing(5)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
 
         self.form = QWebEngineView()
         harden_view(self.form)
@@ -102,7 +112,7 @@ class DialogWindow(QMainWindow):
         )
         html_with_data = html_template.replace(
             "<!-- {{INITIAL_DATA}} -->",
-            f"<script>window.initialFormData = {initial_json};</script>",
+            f"<script>window.initialFormData = {initial_json}; window.formCoordinates = {script_json(self.coordinates)};</script>",
         )
 
         self.form.setHtml(
@@ -121,6 +131,7 @@ class DialogWindow(QMainWindow):
     def setup_web_channel(self):
         self.bridge = DialogBridge(self)
         self.bridge.formDataSubmitted.connect(self.dataSubmitted)
+        self.bridge.cancelRequested.connect(self.close)
         self.channel = QWebChannel()
         self.channel.registerObject("dialogBridge", self.bridge)
         self.form.page().setWebChannel(self.channel)

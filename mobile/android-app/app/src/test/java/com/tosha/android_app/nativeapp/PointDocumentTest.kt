@@ -91,4 +91,41 @@ class PointDocumentTest {
         }
         assertEquals("https://map.example", normalizeServer(" https://map.example/ "))
     }
+    @Test fun recoloringPreservesFieldsBaselineAndInFlightReceipt() {
+        val original = point().put("color", "#4361ee").put("fileNames", JSONArray().put("sample.las"))
+        val other = point("other").put("color", "#2ed573")
+        val d = PointDocument.empty()
+        PointDocument.mergeRemote(d, JSONArray().put(original).put(other))
+        PointDocument.change(d, "p", original.copyJson().put("comments", "Unsynced"), original)
+        val sent = PointDocument.prepare(d, "p")!!
+        assertEquals(1, PointDocument.recolor(d, setOf("p", "deleted"), " #ff4757 "))
+        assertEquals(sent.toString(), PointDocument.prepare(d, "p")!!.toString())
+        val restarted = PointDocument.validate(JSONObject(d.toString()))
+        val pending = restarted.getJSONObject("pending").getJSONObject("p")
+        assertEquals(original.toString(), pending.getJSONObject("base").toString())
+        val updated = restarted.getJSONObject("points").getJSONObject("p")
+        assertEquals("#ff4757", updated.getString("color"))
+        assertEquals("Unsynced", updated.getString("comments"))
+        assertEquals("sample.las", updated.getJSONArray("fileNames").getString(0))
+        assertEquals(other.toString(), restarted.getJSONObject("points").getJSONObject("other").toString())
+        PointDocument.acknowledge(restarted, sent, reply("applied", sent.getJSONObject("point")))
+        val next = PointDocument.prepare(restarted, "p")!!
+        assertEquals("#ff4757", next.getJSONObject("point").getString("color"))
+        assertEquals("#4361ee", next.getJSONObject("base").getString("color"))
+    }
+    @Test fun colorValidationAndRepeatedSelectionDoNotEnqueueInvalidOrRedundantEdits() {
+        for (color in listOf("#f57", "#Ff4757", " #abc ")) assertTrue(validPointColor(color))
+        assertEquals("#aabbcc", expandedPointColor(" #abc "))
+        assertEquals(DEFAULT_POINT_COLOR, expandedPointColor("invalid"))
+        val d = PointDocument.empty()
+        PointDocument.mergeRemote(d, JSONArray().put(point().put("color", "#ff4757")))
+        val before = d.toString()
+        for (color in listOf("", "red", "#abcd", "#ff475700", "#ggg")) {
+            assertFalse(validPointColor(color))
+            try { PointDocument.recolor(d, setOf("p"), color); fail("Invalid color accepted") } catch (_: IllegalArgumentException) {}
+            assertEquals(before, d.toString())
+        }
+        assertEquals(0, PointDocument.recolor(d, setOf("p"), "#ff4757"))
+        assertEquals(before, d.toString())
+    }
 }

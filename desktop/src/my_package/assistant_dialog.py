@@ -1,7 +1,8 @@
 """Native assistant UI; all network operations run outside the GUI thread."""
 import copy
 from pathlib import Path
-from PyQt5.QtCore import QThread, QTimer, pyqtSignal
+from urllib.parse import urlsplit
+from PyQt5.QtCore import QThread, QTimer, Qt, pyqtSignal
 from PyQt5.QtWidgets import (
     QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QMessageBox, QTabWidget, QWidget, QFrame, QHeaderView, QFileDialog,
@@ -37,6 +38,7 @@ class AssistantDialog(QDialog):
         super().__init__(parent)
         self.api = api
         self.worker = None
+        self.provider_url = ""
         self.proposals = []
         self.attachment_paths = []
         self.import_prompt = ""
@@ -57,7 +59,9 @@ class AssistantDialog(QDialog):
         self.setMinimumSize(620, 560)
         self.setStyleSheet("""
             QDialog { background: #ffffff; color: #263e34; font-family: 'Segoe UI'; font-size: 13px; }
-            QLabel { color: #536a5d; }
+            QWidget#assistantPage, QWidget#assistantSettingsContent { background: white; }
+            QScrollArea#assistantSettingsScroll, QWidget#assistantSettingsViewport { background: white; border: 0; }
+            QLabel { color: #536a5d; background: transparent; }
             QLabel#heading { color: #244c3c; font-size: 22px; font-weight: 600; }
             QLabel#status { color: #50745f; font-size: 12px; }
             QLabel#note { color: #63776a; font-size: 12px; }
@@ -78,6 +82,11 @@ class AssistantDialog(QDialog):
             QPlainTextEdit { background: #f7faf6; border: 1px solid #e4ece0; border-radius: 12px; padding: 12px; color: #425947; selection-background-color: #dcebd8; }
             QPlainTextEdit#transcript { background: white; border: 0; padding: 8px; font-size: 14px; }
             QFrame#proposal { background: #f5f9f1; border: 1px solid #e0ead8; border-radius: 12px; }
+            QFrame#assistantSettingsCard { background: white; border: 1px solid #dfe8e1; border-radius: 12px; }
+            QLabel#settingsTitle { color: #284b3a; font-size: 22px; font-weight: 600; }
+            QLabel#settingsSection { color: #365747; font-size: 16px; font-weight: 600; }
+            QLabel#settingsField { color: #526e5c; font-size: 12px; font-weight: 600; }
+            QLabel#settingsCaption { color: #829186; font-size: 11px; }
             QTableWidget { background: #ffffff; color: #4a6548; border: 0; gridline-color: #e7eee0; }
             QHeaderView::section { background: #edf4e7; color: #73896a; border: 0; padding: 7px; }
             QScrollBar:vertical { width: 7px; background: transparent; }
@@ -97,7 +106,7 @@ class AssistantDialog(QDialog):
         self.status.setWordWrap(True)
         heading_group.addWidget(self.status)
         header.addLayout(heading_group, 1)
-        self.new_session = QPushButton("+ Новый диалог")
+        self.new_session = QPushButton("Новый диалог")
         self.new_session.clicked.connect(self.start_session)
         header.addWidget(self.new_session)
         self.close_button = QPushButton("Закрыть")
@@ -108,6 +117,8 @@ class AssistantDialog(QDialog):
 
         self.tabs = QTabWidget()
         chat_page, history_page, settings_page = QWidget(), QWidget(), QWidget()
+        for page in (chat_page, history_page, settings_page):
+            page.setObjectName("assistantPage")
         self.tabs.addTab(chat_page, "Чат")
         self.tabs.addTab(history_page, "История")
         self.tabs.addTab(settings_page, "Настройки")
@@ -124,13 +135,13 @@ class AssistantDialog(QDialog):
         self.welcome = QWidget()
         welcome_layout = QVBoxLayout(self.welcome)
         welcome_layout.setContentsMargins(0, 8, 0, 8)
-        welcome_title = QLabel("С чего начнём?")
+        welcome_title = QLabel("Выберите задачу")
         welcome_title.setStyleSheet("font-size: 25px; color: #315440; font-weight: 600;")
         welcome_layout.addWidget(welcome_title)
-        welcome_layout.addWidget(QLabel("Помогу разобраться в скважинах и добавить новые точки на карту."))
+        welcome_layout.addWidget(QLabel("Задайте вопрос о данных карты или опишите точки, которые нужно добавить."))
         examples = QHBoxLayout()
-        self.analyze_example = QPushButton("↗  Разобраться в данных")
-        self.create_example = QPushButton("+  Добавить точки")
+        self.analyze_example = QPushButton("↗  Анализ данных")
+        self.create_example = QPushButton("Добавить точки")
         self.analyze_example.clicked.connect(lambda: self.use_example(False))
         self.create_example.clicked.connect(lambda: self.use_example(True))
         examples.addWidget(self.analyze_example)
@@ -245,44 +256,80 @@ class AssistantDialog(QDialog):
         settings_host = QVBoxLayout(settings_page)
         settings_host.setContentsMargins(0, 0, 0, 0)
         settings_scroll = QScrollArea()
+        settings_scroll.setObjectName("assistantSettingsScroll")
+        settings_scroll.viewport().setObjectName("assistantSettingsViewport")
         settings_scroll.setWidgetResizable(True)
+        settings_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         settings_scroll.setFrameShape(QFrame.NoFrame)
         settings_host.addWidget(settings_scroll)
         settings_content = QWidget()
+        settings_content.setObjectName("assistantSettingsContent")
         settings_scroll.setWidget(settings_content)
         settings = QVBoxLayout(settings_content)
-        settings.setContentsMargins(0, 24, 0, 0)
+        settings.setContentsMargins(0, 24, 6, 12)
+        settings.setSpacing(12)
         settings_title = QLabel("Настройки помощника")
-        settings_title.setStyleSheet("font-size: 20px; color: #315440; font-weight: 600;")
+        settings_title.setObjectName("settingsTitle")
         settings.addWidget(settings_title)
-        settings.addWidget(QLabel("Подключите ИИ своим API-ключом."))
-        settings.addSpacing(14)
-        settings.addWidget(QLabel("API-ключ"))
+        settings_description = QLabel("Подключите модель вашего провайдера ИИ.")
+        settings_description.setObjectName("note")
+        settings_description.setWordWrap(True)
+        settings.addWidget(settings_description)
+        settings.addSpacing(4)
+        settings_card = QFrame()
+        settings_card.setObjectName("assistantSettingsCard")
+        settings_card.setMaximumWidth(640)
+        connection = QVBoxLayout(settings_card)
+        connection.setContentsMargins(22, 20, 22, 20)
+        connection.setSpacing(10)
+        section = QLabel("Подключение к ИИ")
+        section.setObjectName("settingsSection")
+        connection.addWidget(section)
+        connection.addSpacing(4)
+        key_label = QLabel("API-ключ")
+        key_label.setObjectName("settingsField")
+        connection.addWidget(key_label)
         self.api_key = QLineEdit()
+        key_label.setBuddy(self.api_key)
         self.api_key.setEchoMode(QLineEdit.Password)
         self.api_key.setPlaceholderText("Вставьте свой API-ключ")
-        settings.addWidget(self.api_key)
-        settings.addWidget(QLabel("Модель"))
+        connection.addWidget(self.api_key)
+        settings_note = QLabel("Ключ хранится только до закрытия помощника.")
+        settings_note.setObjectName("settingsCaption")
+        settings_note.setWordWrap(True)
+        connection.addWidget(settings_note)
+        connection.addSpacing(4)
+        model_label = QLabel("Модель")
+        model_label.setObjectName("settingsField")
+        connection.addWidget(model_label)
         self.model = QLineEdit()
+        model_label.setBuddy(self.model)
         self.model.setPlaceholderText("Название модели у провайдера")
-        settings.addWidget(self.model)
+        connection.addWidget(self.model)
         self.provider = QLabel("")
         self.provider.setObjectName("note")
         self.provider.setWordWrap(True)
-        settings.addWidget(self.provider)
-        settings_note = QLabel("Для запросов и разбора файлов нужны ключ и модель ИИ. Ключ хранится только до закрытия помощника.")
-        settings_note.setObjectName("note")
-        settings_note.setWordWrap(True)
-        settings.addWidget(settings_note)
-        settings.addStretch()
+        connection.addWidget(self.provider)
+        connection.addSpacing(6)
+        settings_actions = QHBoxLayout()
+        settings_actions.addStretch()
         done = QPushButton("Готово")
+        done.setMinimumWidth(110)
         done.setObjectName("primary")
         done.clicked.connect(self.finish_settings)
-        settings.addWidget(done)
-        disclosure = QLabel("Ключ передаётся через сервер карты провайдеру ИИ. Для ответа используются запрос, переписка и выборка данных карты; при импорте — текст выбранных замеров и уточнение. Точки добавляются только после вашего подтверждения.")
+        settings_actions.addWidget(done)
+        connection.addLayout(settings_actions)
+        settings.addWidget(settings_card)
+        settings.addSpacing(2)
+        disclosure_title = QLabel("Какие данные передаются")
+        disclosure_title.setObjectName("settingsField")
+        settings.addWidget(disclosure_title)
+        disclosure = QLabel("Сервер карты передаёт провайдеру ИИ ваш API-ключ, сообщение, историю диалога и часть данных карты. При импорте также передаются текст выбранных замеров и ваши уточнения. Новые точки сохраняются после вашего подтверждения.")
         disclosure.setObjectName("note")
         disclosure.setWordWrap(True)
+        disclosure.setMaximumWidth(640)
         settings.addWidget(disclosure)
+        settings.addStretch()
         self.mode.currentIndexChanged.connect(self.change_mode)
         self.prompt.textChanged.connect(self.draft_changed)
         self.api_key.textChanged.connect(self.credentials_changed)
@@ -296,7 +343,7 @@ class AssistantDialog(QDialog):
 
     def use_example(self, create):
         self.mode.setCurrentIndex(1 if create else 0)
-        self.prompt.setPlainText("Добавь скважину «Новая» в точке 59.93, 30.34, глубина 120 м." if create else "Сделай сводку по скважинам и укажи, каких данных не хватает.")
+        self.prompt.setPlainText("Добавьте скважину «Новая» в точке 59.93, 30.34, глубина 120 м." if create else "Подготовьте сводку по скважинам и укажите, каких данных не хватает.")
         self.prompt.setFocus()
 
     def change_mode(self):
@@ -313,6 +360,10 @@ class AssistantDialog(QDialog):
             self.status.setText("Укажите API-ключ ИИ." if not key else "Укажите модель ИИ.")
             self.tabs.setCurrentIndex(2)
             (self.api_key if not key else self.model).setFocus()
+            return None
+        if model.startswith("gpt://") and self.provider_url and urlsplit(self.provider_url).hostname not in {"ai.api.cloud.yandex.net", "llm.api.cloud.yandex.net"}:
+            self.status.setText("Указана модель Яндекса, но сервер карты использует другой API. Настройте MAP_AI_BASE_URL на https://ai.api.cloud.yandex.net/v1 и перезапустите сервер.")
+            self.tabs.setCurrentIndex(2)
             return None
         return key, model
 
@@ -488,12 +539,18 @@ class AssistantDialog(QDialog):
             self.set_attachments(paths)
 
     def show_status(self, data):
-        self.model.setText(data.get("model", ""))
-        self.provider.setText(f"Провайдер: {data.get('provider', '')}")
+        self.provider_url = str(data.get("provider") or "")
+        host = urlsplit(self.provider_url).hostname
+        yandex = host in {"ai.api.cloud.yandex.net", "llm.api.cloud.yandex.net"}
+        name = "Yandex AI Studio" if yandex else "OpenAI" if host == "api.openai.com" else host or "Не настроен"
+        if not self.model.text().strip():
+            self.model.setText(data.get("model", ""))
+        self.model.setPlaceholderText("gpt://<Folder ID>/qwen4-35b-a3b" if yandex else "Название модели у провайдера")
+        self.provider.setText(f"Провайдер: {name}\nАдрес API: {self.provider_url}" if self.provider_url else "Провайдер не настроен на сервере карты.")
         self.credentials_changed()
 
     def credentials_changed(self):
-        self.status.setText("ИИ подключён" if self.api_key.text().strip() and self.model.text().strip() else "Подключите ИИ в настройках")
+        self.status.setText("Данные подключения заполнены. Отправьте запрос для проверки." if self.api_key.text().strip() and self.model.text().strip() else "Подключите ИИ в настройках")
 
     def ask(self):
         if self.worker is not None:
@@ -559,7 +616,7 @@ class AssistantDialog(QDialog):
     def preview_import(self, repeat=False):
         if repeat and self.import_review.plan:
             plan = self.import_review.plan
-            self.status.setText("Проверяем дубли…")
+            self.status.setText("Проверка дубликатов…")
             self.start_request(lambda: self.api.ai_import_review(plan), self.show_import_plan)
             return
         if self.history.error:

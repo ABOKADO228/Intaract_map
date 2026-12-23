@@ -10,7 +10,6 @@ function Icon({ name }) {
     const paths = {
         spark: 'm12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z',
         close: 'm6 6 12 12M6 18 18 6',
-        plus: 'M12 5v14M5 12h14',
         send: 'm5 12 7-7 7 7M12 5v14',
         chat: 'M21 11.5a8.4 8.4 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.4 8.4 0 0 1-3.8-.9L3 21l1.9-5.7a8.4 8.4 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.4 8.4 0 0 1 3.8-.9H13a8.5 8.5 0 0 1 8 8v.5Z',
         history: 'M3 11a9 9 0 1 1 3 8M3 4v7h7M12 7v5l3 2',
@@ -250,7 +249,7 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
             <header className="assistant-header">
                 <div className="assistant-avatar"><Icon name="spark" /></div>
                 <div className="assistant-heading"><h2>Помощник карты</h2><span className={`assistant-badge ${online && apiKey.trim() && model.trim() ? 'connected' : ''}`}>{badge}</span></div>
-                <button className="icon-button" title="Новый диалог" aria-label="Новый диалог" disabled={busy} onClick={() => selectSession(null)}><Icon name="plus" /></button>
+                <button className="soft-button" disabled={busy} onClick={() => selectSession(null)}>Новый диалог</button>
                 <button className="icon-button" aria-label="Закрыть помощника" onClick={toggle}><Icon name="close" /></button>
             </header>
             <nav className="assistant-tabs" aria-label="Разделы помощника">
@@ -268,7 +267,7 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
                         <p>Помогу разобраться в скважинах<br />и добавить новые точки на карту.</p>
                         <div className="assistant-examples">
                             <button onClick={() => example('analyze')} disabled={busy}><span className="example-icon">↗</span><span><strong>Разобраться в данных</strong><small>Сводка и недостающие сведения</small></span><span>→</span></button>
-                            <button onClick={() => example('create')} disabled={busy}><span className="example-icon">＋</span><span><strong>Добавить точки</strong><small>По описанию и координатам</small></span><span>→</span></button>
+                            <button onClick={() => example('create')} disabled={busy}><span><strong>Добавить точки</strong><small>По описанию и координатам</small></span><span>→</span></button>
                         </div>
                         {(!apiKey.trim() || !model.trim()) && <button className="text-button full-width" onClick={() => setView('settings')}>Настроить ИИ</button>}
                     </div>}
@@ -309,7 +308,7 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
                 </form>
             </>}
             {view === 'history' && <div className="assistant-page">
-                <div className="page-heading"><h3>Ваши диалоги</h3><button className="soft-button" disabled={busy} onClick={() => selectSession(null)}><Icon name="plus" />Новый</button></div>
+                <div className="page-heading"><h3>Ваши диалоги</h3><button className="soft-button" disabled={busy} onClick={() => selectSession(null)}>Новый диалог</button></div>
                 <p className="page-description">Откройте разговор, чтобы продолжить с того же места.</p>
                 {!sessions.length && <div className="history-empty"><Icon name="history" /><h4>Здесь появятся ваши диалоги</h4><p>Начните разговор — он сохранится автоматически.</p></div>}
                 <div className="session-list">{[...sessions].sort((a, b) => b.updated_at.localeCompare(a.updated_at)).map(s => <div key={s.id} className={`session-item ${sessionId === s.id ? 'current' : ''}`}>

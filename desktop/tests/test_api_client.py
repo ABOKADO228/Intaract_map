@@ -27,7 +27,7 @@ class ApiClientTest(unittest.TestCase):
                 api.list_points()
         self.assertFalse(api.auth_failed)
         with patch("api_client.requests.request", return_value=Mock(status_code=401)):
-            with self.assertRaisesRegex(ApiError, "Сессия завершена"):
+            with self.assertRaisesRegex(ApiError, "Сеанс завершён"):
                 api.list_points()
         self.assertTrue(api.auth_failed)
 
@@ -78,3 +78,8 @@ class ApiClientTest(unittest.TestCase):
         with patch("api_client.requests.request", return_value=Mock(status_code=401)):
             with self.assertRaisesRegex(ApiError, "Неверный пароль сервера"):
                 ApiClient("http://localhost:8080", token="wrong").list_points()
+
+    def test_incorrect_employee_login_does_not_blame_server_password(self):
+        with patch("api_client.requests.request", return_value=Mock(status_code=401)):
+            with self.assertRaisesRegex(ApiError, "Неверный логин или пароль пользователя"):
+                ApiClient("https://map.example").login("user", "employee", "wrong")

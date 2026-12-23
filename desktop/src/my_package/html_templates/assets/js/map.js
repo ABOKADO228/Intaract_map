@@ -9,13 +9,34 @@ function escapeHtml(unsafe) {
 }
 
 // Инициализация карты
-var map = L.map('map', {minZoom: 0, maxZoom: 18, preferCanvas: true}).setView([59.93, 30.34], 12);
+var worldBounds = [[-85.05112878, -180], [85.05112878, 180]];
+var map = L.map('map', {
+    minZoom: 2, maxZoom: 18, preferCanvas: true,
+    maxBounds: worldBounds, maxBoundsViscosity: 1, bounceAtZoomLimits: false
+}).setView([59.93, 30.34], 12);
+// The world must cover the viewport without wrapping or empty bands.
+// Recalculate only on layout changes, never after panning or zooming.
+function updateMapSize() {
+    map.invalidateSize({ pan: false });
+    const size = map.getSize();
+    const minZoom = Math.max(0, Math.ceil(Math.log2(Math.max(size.x, size.y, 256) / 256)));
+    if (map.getMinZoom() !== minZoom) map.setMinZoom(minZoom);
+    map.panInsideBounds(worldBounds, { animate: false });
+}
+if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(function() { requestAnimationFrame(updateMapSize); }).observe(document.getElementById('map'));
+}
+requestAnimationFrame(updateMapSize);
 map.attributionControl.setPrefix('<a href="https://leafletjs.com" title="A JavaScript library for interactive maps">Leaflet</a>');
 var markerRenderer = L.canvas({ padding: 0.5, tolerance: 2 });
 var markers = L.featureGroup().addTo(map);
 var markerLabels = L.layerGroup().addTo(map);
 var selectedMarkerIds = [];
+var activePointId = null;
+var pointViewToRestore = null;
+var activePopup = null;
 var markerData = [];
+var selectedFilterColors = new Set();
 const markerIndex = new Map();
 
 let navTreeScheduled = false;
@@ -26,6 +47,7 @@ let markerQueueOffset = 0;
 const MARKER_BATCH_SIZE = 400;
 const POINT_LABEL_MIN_ZOOM = 15;
 const DEFAULT_MARKER_COLOR = '#4361ee';
+const pointFilterNames = {all:'Все точки', files:'С вложениями', hidden:'Скрытые на карте', selected:'Выбранные'};
 
 function normalizeMarkerColor(color) {
     const normalized = String(color || '').trim();
@@ -69,7 +91,7 @@ function updatePointLabelVisibility(markerInfo) {
         return;
     }
 
-    const visible = markerInfo.visible && shouldShowPointLabels();
+    const visible = markerInfo.visible && matchesPointFilters(markerInfo) && shouldShowPointLabels();
     const labelIsVisible = markerLabels.hasLayer(markerInfo.labelMarker);
 
     if (visible && !labelIsVisible) {
@@ -377,9 +399,11 @@ if (offlineVectorAvailable) {
             else resolve('');
         });
     });
+    savedMapLayer.options.noWrap = true;
+    savedMapLayer.options.bounds = worldBounds;
 } else if (currentMode === 'offline') {
     // Preserve access to raster areas saved by older application versions.
-    savedMapLayer = new OfflineTileLayer({ attribution: 'Карта на устройстве · © OpenStreetMap · CARTO', minZoom: 0, maxZoom: 18, zIndex: 1 });
+    savedMapLayer = new OfflineTileLayer({ attribution: 'Карта на устройстве · © OpenStreetMap · CARTO', minZoom: 0, maxZoom: 18, zIndex: 1, noWrap: true, bounds: worldBounds });
     savedMapLayer.getTileUrl = function(coords) { return getCartoDBTileUrl(coords); };
 }
 if (savedMapLayer) savedMapLayer.addTo(map);
@@ -390,7 +414,7 @@ var changed = currentMode !== mode;
 currentMode = mode;
 if (!currentLayer) {
     refreshSavedMapLayer();
-    currentLayer = IntaractOffline.createCachedTileLayer(L, onlineBasemap.url, onlineBasemap.options, {
+    currentLayer = IntaractOffline.createCachedTileLayer(L, onlineBasemap.url, Object.assign({}, onlineBasemap.options, { noWrap: true, bounds: worldBounds }), {
         cacheVersion: onlineBasemap.name === 'OpenStreetMap' ? 'native-identification-v1' : undefined,
         online: function() { return currentMode === 'online' && navigator.onLine; }
     });
@@ -415,10 +439,10 @@ setBrowsingMode(navigator.onLine && !forcedOffline ? 'online' : 'offline');
 function updateOnlineStatus() {
 var statusElement = document.getElementById('offline-status');
 if (currentMode === 'online') {
-    statusElement.textContent = '● ' + onlineBasemap.name + ' · Подгрузка при просмотре';
+    statusElement.textContent = onlineBasemap.name + ' · Подгрузка при просмотре';
     statusElement.className = 'offline-status online';
 } else {
-    statusElement.textContent = '○ Кэш и скачанные карты · ' + (forcedOffline ? 'Выбран офлайн-режим' : 'Нет подключения');
+    statusElement.textContent = 'Кэш и скачанные карты · ' + (forcedOffline ? 'Выбран офлайн-режим' : 'Нет подключения');
     statusElement.className = 'offline-status offline';
 }
 }
@@ -477,6 +501,17 @@ function processMarkerQueue(deadline) {
     } else {
         markerQueue.length = 0;
         markerQueueOffset = 0;
+        if (pointViewToRestore) {
+            selectedMarkerIds = pointViewToRestore.selected.filter(id => markerIndex.has(id));
+            markerData.forEach(marker => {
+                if (pointViewToRestore.visibility.has(marker.id)) marker.visible = pointViewToRestore.visibility.get(marker.id);
+            });
+            const active = getMarkerById(pointViewToRestore.active);
+            const scrollTop = pointViewToRestore.scrollTop;
+            pointViewToRestore = null;
+            if (active) showPointInfo(active);
+            requestAnimationFrame(() => { document.getElementById('nav-tree-content').scrollTop = scrollTop; });
+        }
         updateNavTree();
         updateSelectedPointsList();
     }
@@ -508,16 +543,6 @@ var marker = L.circleMarker([lat, lng], {
 });
 
 markers.addLayer(marker);
-
-if (name) {
-    // Добавляем количество файлов в popup
-    var fileCount = fileNames ? fileNames.length : (fileName ? 1 : 0);
-    var popupContent = `<strong>${escapeHtml(String(name))}</strong>`;
-    if (fileCount > 0) {
-        popupContent += `<br><small>Файлов: ${fileCount}</small>`;
-    }
-    marker.bindPopup(popupContent);
-}
 
 const tooltipParts = [];
 if (name) {
@@ -557,9 +582,9 @@ markerIndex.set(id, markerInfo);
 refreshPointLabel(markerInfo);
 
 // Добавляем обработчик клика для показа информации
-    marker.on('click', function() {
-        showPointInfo(markerInfo);
-        toggleMarkerSelection(markerInfo.id);
+    marker.on('click', function(event) {
+        const original = event && event.originalEvent;
+        focusPoint(markerInfo, original && (original.ctrlKey || original.metaKey || original.shiftKey), false);
     });
 
     if (!skipUiUpdate) {
@@ -597,13 +622,6 @@ marker.lng = updatedPoint.lng !== undefined ? updatedPoint.lng : marker.lng;
 marker.marker.setLatLng([marker.lat, marker.lng]);
 refreshPointLabel(marker);
 
-var fileCount = marker.fileNames ? marker.fileNames.length : (marker.fileName ? 1 : 0);
-var popupContent = `<strong>${escapeHtml(String(marker.name || ''))}</strong>`;
-if (fileCount > 0) {
-    popupContent += `<br><small>Файлов: ${fileCount}</small>`;
-}
-marker.marker.bindPopup(popupContent);
-
 const tooltipParts = [];
 if (marker.name) {
     tooltipParts.push(`<strong>${escapeHtml(String(marker.name))}</strong>`);
@@ -624,7 +642,7 @@ if (tooltipParts.length) {
 updateNavTree();
 updateSelectedPointsList();
 
-if (selectedMarkerIds.indexOf(marker.id) !== -1) {
+if (activePointId === marker.id) {
     showPointInfo(marker);
 }
 }
@@ -642,6 +660,7 @@ function removeSelectedPoints() {
 }
 
 function clearMarkers() {
+pointViewToRestore = null;
 markerQueue.length = 0;
 markerQueueOffset = 0;
 markers.clearLayers();
@@ -651,7 +670,7 @@ markerIndex.clear();
 selectedMarkerIds = [];
 updateNavTree();
 updateSelectedPointsList();
-document.getElementById('point-info').innerHTML = 'Выберите точку на карте или в списке';
+closePointInfo();
 }
 
 function updateNavTree() {
@@ -660,190 +679,170 @@ function updateNavTree() {
     requestAnimationFrame(renderNavTree);
 }
 
+function pointFiles(marker) {
+    return marker.fileNames && marker.fileNames.length ? marker.fileNames : (marker.fileName ? [marker.fileName] : []);
+}
+
+function hasPointValue(value) {
+    return value !== undefined && value !== null && String(value).trim() !== '';
+}
+
+function pointCoordinates(marker, precision) {
+    const lat = Number(marker.lat), lng = Number(marker.lng);
+    return hasPointValue(marker.lat) && hasPointValue(marker.lng) && Number.isFinite(lat) && Number.isFinite(lng)
+        ? `${lat.toFixed(precision)}, ${lng.toFixed(precision)}` : 'Координаты не указаны';
+}
+
+function pointSummary(marker) {
+    const parts = [];
+    if (hasPointValue(marker.deep)) parts.push(`Глубина ${marker.deep} м`);
+    const files = pointFiles(marker);
+    if (files.length) parts.push(`Файлов: ${files.length}`);
+    return parts.length ? parts.join(' · ') : pointCoordinates(marker, 4);
+}
+
+function matchesPointFilters(marker) {
+    const query = document.getElementById('search-input').value.toLowerCase().trim();
+    const kind = document.getElementById('point-filter').value;
+    if (selectedFilterColors.size && !selectedFilterColors.has(normalizeMarkerColor(marker.color).toLowerCase())) return false;
+    if (kind === 'files' && !pointFiles(marker).length) return false;
+    if (kind === 'hidden' && marker.visible) return false;
+    if (kind === 'selected' && !selectedMarkerIds.includes(marker.id)) return false;
+    return !query || [marker.name, marker.comments, marker.filters, marker.deep, marker.debit, ...pointFiles(marker)]
+        .some(value => String(value == null ? '' : value).toLowerCase().includes(query));
+}
+
+function filteredPoints() { return markerData.filter(matchesPointFilters); }
+
+function updatePointFilterControl() {
+    const control = document.getElementById('point-filter');
+    control.textContent = (pointFilterNames[control.value] || pointFilterNames.all) + ' ▾';
+    Object.keys(pointFilterNames).forEach(value => {
+        document.getElementById('filter-' + value).setAttribute('aria-selected', String(control.value === value));
+    });
+}
+
+function refreshFilteredMarkers() {
+    markerData.forEach(marker => {
+        if (marker.visible && matchesPointFilters(marker)) {
+            if (!markers.hasLayer(marker.marker)) markers.addLayer(marker.marker);
+        } else if (markers.hasLayer(marker.marker)) markers.removeLayer(marker.marker);
+        updatePointLabelVisibility(marker);
+    });
+}
+
+function renderColorFilters() {
+    const container = document.getElementById('color-filters');
+    const focusedColor = document.activeElement && document.activeElement.getAttribute('data-filter-color');
+    const counts = new Map();
+    markerData.forEach(marker => {
+        const color = normalizeMarkerColor(marker.color).toLowerCase();
+        counts.set(color, (counts.get(color) || 0) + 1);
+    });
+    selectedFilterColors.forEach(color => { if (!counts.has(color)) counts.set(color, 0); });
+    const names = {'#4361ee':'Синий', '#ff4757':'Красный', '#2ed573':'Зелёный', '#ffa502':'Оранжевый', '#a55eea':'Фиолетовый', '#00d2d3':'Бирюзовый'};
+    container.innerHTML = '';
+    function chip(color, count) {
+        const button = document.createElement('button');
+        button.className = 'filter-chip';
+        button.setAttribute('data-filter-color', color);
+        button.setAttribute('aria-pressed', String(color ? selectedFilterColors.has(color) : !selectedFilterColors.size));
+        button.setAttribute('aria-label', color ? `${names[color] || color}: ${count}` : 'Все цвета');
+        button.title = color ? (names[color] || color) : 'Все цвета';
+        if (color) button.innerHTML = `<span class="marker-color" style="background:${color}"></span>${count}`;
+        else button.textContent = 'Все';
+        button.onclick = function() {
+            if (!color) selectedFilterColors.clear();
+            else if (selectedFilterColors.has(color)) selectedFilterColors.delete(color);
+            else selectedFilterColors.add(color);
+            updateNavTree();
+        };
+        container.appendChild(button);
+        if (focusedColor === color) button.focus({preventScroll:true});
+    }
+    chip('', markerData.length);
+    counts.forEach((count, color) => chip(color, count));
+}
+
+function focusPoint(marker, additive, panToPoint) {
+    if (additive) toggleMarkerSelection(marker.id);
+    setMarkerVisibility(marker.id, true);
+    showPointInfo(marker);
+    requestAnimationFrame(() => {
+        if (panToPoint) map.panTo(marker.marker.getLatLng());
+        else map.panInside(marker.marker.getLatLng(), { padding: [30, 30] });
+    });
+}
+
 function renderNavTree() {
     navTreeScheduled = false;
     const navTree = document.getElementById('nav-tree');
-
-    // Очищаем дерево
+    const scrollContainer = document.getElementById('nav-tree-content');
+    const scrollTop = scrollContainer.scrollTop;
+    const focused = document.activeElement;
+    const focusedRow = focused && focused.closest('#nav-tree li[data-point-id]');
+    const focusedId = focusedRow && focusedRow.getAttribute('data-point-id');
+    const focusedControl = focusedRow ? Array.prototype.indexOf.call(focusedRow.children, focused) : -1;
+    let restoreFocus = null;
     navTree.innerHTML = '';
-
-    if (markerData.length === 0) {
+    document.getElementById('points-count').textContent = String(markerData.length);
+    updatePointFilterControl();
+    renderColorFilters();
+    refreshFilteredMarkers();
+    const filtered = filteredPoints();
+    const filtering = selectedFilterColors.size > 0 || document.getElementById('point-filter').value !== 'all' || !!document.getElementById('search-input').value.trim();
+    document.getElementById('filter-summary').textContent = `В списке: ${filtered.length} из ${markerData.length}`;
+    document.getElementById('reset-filters').hidden = !filtering;
+    document.getElementById('select-all-btn').textContent = filtering ? 'Выбрать найденные' : 'Выбрать все';
+    ['select-all-btn', 'fit-points-btn', 'show-all-btn', 'hide-all-btn'].forEach(id => { document.getElementById(id).disabled = !filtered.length; });
+    if (!filtered.length) {
         const emptyItem = document.createElement('li');
-        emptyItem.textContent = 'Добавьте маркеры, чтобы увидеть элементы дерева';
-        emptyItem.classList.add('empty');
+        emptyItem.className = 'empty';
+        emptyItem.textContent = markerData.length ? 'По выбранным условиям точек не найдено. Измените или сбросьте фильтры.' : 'Пока нет точек. Добавьте первую двойным щелчком по карте или по координатам.';
         navTree.appendChild(emptyItem);
-    } else {
-        // Группируем точки по цвету
-        const groupedMarkers = {};
-        markerData.forEach(marker => {
-            if (!groupedMarkers[marker.color]) {
-                groupedMarkers[marker.color] = [];
-            }
-            groupedMarkers[marker.color].push(marker);
-        });
-
-        const fragment = document.createDocumentFragment();
-
-        // Создаем группы для каждого цвета
-        Object.keys(groupedMarkers).forEach(color => {
-            const groupMarkers = groupedMarkers[color];
-
-            // Создаем заголовок группы
-            const groupHeader = document.createElement('div');
-            groupHeader.className = 'group-header';
-
-            // Добавляем счетчик файлов в заголовок группы
-            const totalFiles = groupMarkers.reduce((sum, marker) => sum + (marker.fileNames ? marker.fileNames.length : 0), 0);
-
-            groupHeader.innerHTML = `
-            <div class="group-title">
-                <span style="color: ${color}">●</span>
-                <span>Цвет: ${color}</span>
-                <span style="margin-left: 8px; color: #777; font-size: 12px;">
-                    (${groupMarkers.length} точек, ${totalFiles} файлов)
-                </span>
-            </div>
-            <div class="group-toggle">
-                <button class="icon-btn toggle-group" data-color="${color}">
-                    ▼
-                </button>
-                <button class="icon-btn toggle-group-visibility" data-color="${color}">
-                    👁
-                </button>
-            </div>
-        `;
-
-        // Создаем контейнер для маркеров группы
-        const groupContent = document.createElement('div');
-        groupContent.className = 'group-content';
-        groupContent.id = `group-${color.replace('#', '')}`;
-
-        // Добавляем маркеры в группу
-        groupMarkers.forEach(function(marker, index) {
-            const listItem = document.createElement('li');
-            if (selectedMarkerIds.includes(marker.id)) {
-                listItem.classList.add('selected');
-            }
-
-            if (!marker.visible) {
-                listItem.style.opacity = '0.5';
-            }
-
-            const colorBox = document.createElement('div');
-            colorBox.classList.add('marker-color');
-            colorBox.style.backgroundColor = marker.color;
-
-            const markerInfo = document.createElement('div');
-            markerInfo.classList.add('marker-info');
-
-            // Добавляем счетчик файлов к названию точки
-            const fileCount = marker.fileNames ? marker.fileNames.length : 0;
-            markerInfo.innerHTML = `
-                <span>${escapeHtml(String(marker.name || ''))}</span>
-                ${fileCount > 0 ? `<span class="file-count">${fileCount}</span>` : ''}
-            `;
-            markerInfo.title = marker.name + (fileCount > 0 ? ` (${fileCount} файлов)` : '');
-
-            // Используем замыкание для правильной привязки маркера
-            markerInfo.onclick = (function(marker) {
-                return function() {
-                    showPointInfo(marker);
-                    toggleMarkerSelection(marker.id);
-                    map.panTo(marker.marker.getLatLng());
-                    marker.marker.openPopup();
-                };
-            })(marker);
-
-            const visibilityBtn = document.createElement('button');
-            visibilityBtn.className = 'icon-btn';
-            visibilityBtn.textContent = marker.visible ? '●' : '○';
-            visibilityBtn.title = marker.visible ? 'Скрыть точку' : 'Показать точку';
-            visibilityBtn.onclick = (function(marker) {
-                return function(e) {
-                    e.stopPropagation();
-                    toggleMarkerVisibility(marker.id);
-                };
-            })(marker);
-
-            const deleteBtn = document.createElement('button');
-            deleteBtn.classList.add('delete-btn');
-            deleteBtn.textContent = '×';
-            deleteBtn.title = 'Удалить точку';
-            deleteBtn.onclick = (function(markerId) {
-                return function(e) {
-                    e.stopPropagation();
-                    var activeBridge = getBridge();
-                    if (activeBridge) {
-                        activeBridge.removePoint(markerId);
-                    }
-                };
-            })(marker.id);
-
-            listItem.appendChild(colorBox);
-            listItem.appendChild(markerInfo);
-            listItem.appendChild(visibilityBtn);
-            listItem.appendChild(deleteBtn);
-
-            groupContent.appendChild(listItem);
-        });
-
-        // Добавляем группу в общий фрагмент, чтобы уменьшить количество операций с DOM
-        fragment.appendChild(groupHeader);
-        fragment.appendChild(groupContent);
-
-        // Добавляем обработчики для группы
-        const toggleBtn = groupHeader.querySelector('.toggle-group');
-        const visibilityBtn = groupHeader.querySelector('.toggle-group-visibility');
-
-        toggleBtn.addEventListener('click', function(e) {
-            e.stopPropagation();
-            const groupId = this.getAttribute('data-color');
-            const content = document.getElementById(`group-${groupId.replace('#', '')}`);
-            const icon = this;
-
-            if (content.classList.contains('expanded')) {
-                content.classList.remove('expanded');
-                icon.innerHTML = '▼';
-            } else {
-                content.classList.add('expanded');
-                icon.innerHTML = '▲';
-            }
-        });
-
-        visibilityBtn.addEventListener('click', function(e) {
-            e.stopPropagation();
-            const groupId = this.getAttribute('data-color');
-            const groupMarkers = groupedMarkers[groupId];
-            const allVisible = groupMarkers.every(m => m.visible);
-            const targetVisible = !allVisible;
-
-            groupMarkers.forEach(marker => {
-                setMarkerVisibility(marker.id, targetVisible);
-            });
-
-            updateNavTree();
-        });
-
-        // Обработчик для заголовка группы (альтернативный способ развернуть/свернуть)
-        groupHeader.addEventListener('click', function(e) {
-            if (!e.target.closest('.group-toggle')) {
-                const groupId = color.replace('#', '');
-                const content = document.getElementById(`group-${groupId}`);
-                const icon = this.querySelector('.toggle-group');
-
-                if (content.classList.contains('expanded')) {
-                    content.classList.remove('expanded');
-                    icon.innerHTML = '▼';
-                } else {
-                    content.classList.add('expanded');
-                    icon.innerHTML = '▲';
-                }
-            }
-        });
-    });
-
-        navTree.appendChild(fragment);
+        return;
     }
+    const fragment = document.createDocumentFragment();
+    filtered.forEach(marker => {
+        const row = document.createElement('li');
+        row.setAttribute('data-point-id', String(marker.id));
+        if (selectedMarkerIds.includes(marker.id)) row.classList.add('selected');
+        if (activePointId === marker.id) row.classList.add('active');
+        if (!marker.visible) row.classList.add('is-hidden');
+
+        const name = String(marker.name || 'Без названия');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.className = 'point-check';
+        checkbox.checked = selectedMarkerIds.includes(marker.id);
+        checkbox.setAttribute('aria-label', `Выбрать точку «${name}»`);
+        checkbox.onchange = () => toggleMarkerSelection(marker.id);
+
+        const info = document.createElement('button');
+        info.className = 'marker-info';
+        info.setAttribute('aria-label', `Открыть карточку «${name}»`);
+        info.innerHTML = `<span class="marker-color" style="background:${normalizeMarkerColor(marker.color)}"></span>
+            <span class="marker-text"><span class="point-name">${escapeHtml(name)}</span>
+            <span class="point-meta">${escapeHtml(pointSummary(marker))}</span></span>`;
+        info.onclick = event => focusPoint(marker, event.ctrlKey || event.metaKey || event.shiftKey, true);
+
+        const visibility = document.createElement('button');
+        visibility.className = 'point-visibility' + (marker.visible ? '' : ' is-hidden');
+        visibility.title = marker.visible ? 'Скрыть точку на карте' : 'Показать точку на карте';
+        visibility.setAttribute('aria-label', visibility.title + ': ' + name);
+        visibility.setAttribute('aria-pressed', String(marker.visible));
+        visibility.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>' + (marker.visible ? '' : '<path d="m3 3 18 18"/>') + '</svg>';
+        visibility.onclick = () => toggleMarkerVisibility(marker.id);
+
+        row.appendChild(checkbox);
+        row.appendChild(info);
+        row.appendChild(visibility);
+        if (String(marker.id) === focusedId) restoreFocus = row.children[focusedControl];
+        fragment.appendChild(row);
+    });
+    navTree.appendChild(fragment);
+    scrollContainer.scrollTop = scrollTop;
+    if (restoreFocus) restoreFocus.focus({ preventScroll: true });
 }
 
 function updateSelectedPointsList() {
@@ -852,120 +851,115 @@ function updateSelectedPointsList() {
     requestAnimationFrame(renderSelectedPointsList);
 }
 
+function closePopup(restoreFocus) {
+    if (!activePopup) return;
+    const popup = activePopup;
+    activePopup = null;
+    popup.panel.hidden = true;
+    popup.trigger.setAttribute('aria-expanded', 'false');
+    if (restoreFocus) popup.trigger.focus({ preventScroll: true });
+}
+
+function positionPopup() {
+    if (!activePopup) return;
+    const panel = activePopup.panel;
+    const anchor = activePopup.trigger.getBoundingClientRect();
+    const margin = 12, gap = 8;
+    const maxWidth = Math.max(0, window.innerWidth - margin * 2);
+    const maxHeight = Math.max(0, window.innerHeight - margin * 2);
+    panel.style.maxWidth = maxWidth + 'px';
+    panel.style.maxHeight = maxHeight + 'px';
+    const bounds = panel.getBoundingClientRect();
+    const width = Math.min(bounds.width, maxWidth);
+    const height = Math.min(bounds.height, maxHeight);
+    const below = window.innerHeight - anchor.bottom - margin - gap;
+    const above = anchor.top - margin - gap;
+    const preferredTop = height <= below || below >= above ? anchor.bottom + gap : anchor.top - gap - height;
+    panel.style.left = Math.max(margin, Math.min(anchor.right - width, window.innerWidth - margin - width)) + 'px';
+    panel.style.top = Math.max(margin, Math.min(preferredTop, window.innerHeight - margin - height)) + 'px';
+}
+
+function togglePopup(panelId, buttonId) {
+    const closing = activePopup && activePopup.panelId === panelId;
+    closePopup();
+    if (closing) return;
+    const panel = document.getElementById(panelId);
+    const trigger = document.getElementById(buttonId);
+    document.getElementById('search-results').style.display = 'none';
+    panel.hidden = false;
+    activePopup = { panelId, panel, trigger };
+    trigger.setAttribute('aria-expanded', 'true');
+    positionPopup();
+    const first = panel.querySelector('button:not([hidden]):not(:disabled)');
+    if (first) first.focus({ preventScroll: true });
+}
+
+function closeSelectionTools() {
+    if (activePopup && activePopup.panelId === 'selection-colors') closePopup();
+    document.getElementById('selection-colors').hidden = true;
+    document.getElementById('selection-color-toggle').setAttribute('aria-expanded', 'false');
+}
+
+function closePointMenu() {
+    if (activePopup && activePopup.panelId === 'point-menu') closePopup();
+}
+
+function toggleSelectionTool(panelId, buttonId) {
+    if (selectedMarkerIds.length) togglePopup(panelId, buttonId);
+    else closeSelectionTools();
+}
+
 function renderSelectedPointsList() {
     selectedListScheduled = false;
-    const selectedList = document.getElementById('selected-points-list');
-    const fragment = document.createDocumentFragment();
+    if (pointViewToRestore) return;
+    const count = selectedMarkerIds.length;
+    document.getElementById('selection-panel').hidden = count === 0;
+    document.getElementById('selection-count').textContent = String(count);
+    document.getElementById('edit-selected-btn').hidden = count !== 1;
+    document.getElementById('edit-selected-btn').disabled = count !== 1;
+    if (!count) closeSelectionTools();
+    else if (activePopup) positionPopup();
+}
 
-    // Очищаем список
-    selectedList.innerHTML = '';
-
-    if (selectedMarkerIds.length === 0) {
-        const emptyItem = document.createElement('div');
-        emptyItem.textContent = 'Нет выбранных точек';
-        emptyItem.classList.add('empty');
-        selectedList.appendChild(emptyItem);
-    } else {
-        // Добавляем выбранные точки в список
-        selectedMarkerIds.forEach(markerId => {
-            const marker = getMarkerById(markerId);
-            if (marker) {
-                const listItem = document.createElement('div');
-                listItem.className = 'selected-point-item';
-
-                const pointName = document.createElement('div');
-                pointName.className = 'selected-point-name';
-
-                // Добавляем счетчик файлов к названию точки
-                const fileCount = marker.fileNames ? marker.fileNames.length : 0;
-                pointName.innerHTML = `
-                    <span>${escapeHtml(String(marker.name || ''))}</span>
-                    ${fileCount > 0 ? `<span class="file-count">${fileCount}</span>` : ''}
-                `;
-                pointName.title = marker.name + (fileCount > 0 ? ` (${fileCount} файлов)` : '');
-
-                const removeBtn = document.createElement('button');
-                removeBtn.className = 'remove-selected-btn';
-                removeBtn.textContent = '×';
-                removeBtn.title = 'Убрать из выбранных';
-                removeBtn.onclick = (function(markerId) {
-                    return function() {
-                        toggleMarkerSelection(markerId);
-                    };
-                })(marker.id);
-
-                 pointName.onclick = (function(marker) {
-                    return function() {
-                        map.panTo(marker.marker.getLatLng());
-                        marker.marker.openPopup();
-                    };
-                })(marker);
-
-                listItem.appendChild(pointName);
-                listItem.appendChild(removeBtn);
-                fragment.appendChild(listItem);
-            }
-        });
-
-        selectedList.appendChild(fragment);
-    }
+function closePointInfo() {
+    activePointId = null;
+    document.getElementById('point-card').hidden = true;
+    document.getElementById('point-info').innerHTML = '';
+    closePointMenu();
+    requestAnimationFrame(updateMapSize);
+    updateNavTree();
 }
 
 function showPointInfo(marker) {
-const pointInfo = document.getElementById('point-info');
-
-// Создаем HTML для информации о файлах
-let fileHtml = '';
-const files = (marker.fileNames && marker.fileNames.length > 0)
-    ? marker.fileNames
-    : (marker.fileName ? [marker.fileName] : []);
-
-if (files.length > 0) {
-    const fileItemsHtml = files.map(fileName => {
-        const safeName = escapeHtml(String(fileName));
-        return `
-            <div class="file-item">
-                <span class="file-name" title="${safeName}">${safeName}</span>
-                <div class="file-actions">
-                    <button class="file-action open-doc" data-filename="${safeName}">Открыть</button>
-                    <button class="file-action open-folder" data-filename="${safeName}">Показать в проводнике</button>
-                </div>
-            </div>
-        `;
-    }).join('');
-
-    fileHtml = `
-        <p><strong>Прикрепленные файлы (${files.length}):</strong></p>
-        <div class="files-list">
-            ${fileItemsHtml}
-        </div>
-    `;
-} else {
-    fileHtml = '<p><strong>Прикрепленные файлы:</strong> отсутствуют</p>';
-}
-
-const safePointName = escapeHtml(String(marker.name || ''));
-const safeDeep = escapeHtml(String(marker.deep || ''));
-const safeFilters = escapeHtml(String(marker.filters || ''));
-const safeDebit = escapeHtml(String(marker.debit || ''));
-const safeComments = escapeHtml(String(marker.comments || ''));
-const markerLat = Number(marker.lat);
-const markerLng = Number(marker.lng);
-const coordsText = Number.isFinite(markerLat) && Number.isFinite(markerLng)
-    ? `${markerLat.toFixed(6)}, ${markerLng.toFixed(6)}`
-    : 'не указаны';
-const safeColor = normalizeMarkerColor(marker.color);
-
-pointInfo.innerHTML = `
-    <p><strong>Название:</strong> ${safePointName}</p>
-    <p><strong>Координаты:</strong> ${coordsText}</p>
-    <p><strong>Глубина:</strong> ${safeDeep}</p>
-    <p><strong>Фильтры:</strong> ${safeFilters}</p>
-    <p><strong>Дебит:</strong> ${safeDebit}</p>
-    <p><strong>Комментарии:</strong> ${safeComments}</p>
-    ${fileHtml}
-    <p><strong>Цвет маркера:</strong> <span style="color:${safeColor}">${safeColor}</span></p>
-`;
+    activePointId = marker.id;
+    const card = document.getElementById('point-card');
+    const wasHidden = card.hidden;
+    card.hidden = false;
+    const fields = [];
+    if (hasPointValue(marker.deep)) fields.push(`<div><span>Глубина</span><b>${escapeHtml(String(marker.deep))} <small>м</small></b></div>`);
+    if (hasPointValue(marker.debit)) fields.push(`<div><span>Дебит</span><b>${escapeHtml(String(marker.debit))}</b></div>`);
+    const sections = [];
+    if (hasPointValue(marker.filters)) sections.push(`<section class="info-section"><h3>Фильтры</h3><p>${escapeHtml(String(marker.filters))}</p></section>`);
+    if (hasPointValue(marker.comments)) sections.push(`<section class="info-section"><h3>Комментарий</h3><p>${escapeHtml(String(marker.comments))}</p></section>`);
+    const files = pointFiles(marker);
+    if (files.length) {
+        const items = files.map(fileName => {
+            const safeName = escapeHtml(String(fileName));
+            return `<div class="file-item"><span class="file-name" title="${safeName}">${safeName}</span>
+                <div class="file-actions"><button class="file-action open-doc" data-filename="${safeName}">Открыть</button>
+                <button class="file-action open-folder" data-filename="${safeName}">В проводнике</button></div></div>`;
+        }).join('');
+        sections.push(`<section class="info-section"><h3>Вложения <span class="file-count">${files.length}</span></h3><div class="files-list">${items}</div></section>`);
+    }
+    document.getElementById('point-info').innerHTML = `
+        <h2 class="info-title"><span class="marker-color" style="background:${normalizeMarkerColor(marker.color)}"></span><span>${escapeHtml(String(marker.name || 'Без названия'))}</span></h2>
+        <p class="info-coords">${pointCoordinates(marker, 6)}</p>
+        ${fields.length ? `<div class="info-grid">${fields.join('')}</div>` : ''}
+        ${sections.join('')}
+        ${!fields.length && !sections.length ? '<p class="info-empty">Дополнительные данные пока не заполнены.</p>' : ''}`;
+    closePointMenu();
+    if (wasHidden) requestAnimationFrame(updateMapSize);
+    updateNavTree();
 }
 
 function openFile(fileName) {
@@ -1004,7 +998,7 @@ updateSelectedPointsList();
 }
 
 function selectAllMarkers() {
-selectedMarkerIds = markerData.map(marker => marker.id);
+selectedMarkerIds = Array.from(new Set(selectedMarkerIds.concat(filteredPoints().map(marker => marker.id))));
 updateNavTree();
 updateSelectedPointsList();
 }
@@ -1017,12 +1011,12 @@ updateSelectedPointsList();
 
 function setMarkerVisibility(markerId, visible) {
 const markerInfo = getMarkerById(markerId);
-if (!markerInfo || markerInfo.visible === visible) {
+if (!markerInfo) {
     return;
 }
 
 markerInfo.visible = visible;
-if (visible) {
+if (visible && matchesPointFilters(markerInfo)) {
     if (!markers.hasLayer(markerInfo.marker)) {
         markers.addLayer(markerInfo.marker);
     }
@@ -1043,14 +1037,14 @@ if (markerInfo) {
 }
 
 function hideAllMarkers() {
-markerData.forEach(marker => {
+filteredPoints().forEach(marker => {
     setMarkerVisibility(marker.id, false);
 });
 updateNavTree();
 }
 
 function showAllMarkers() {
-markerData.forEach(marker => {
+filteredPoints().forEach(marker => {
     setMarkerVisibility(marker.id, true);
 });
 updateNavTree();
@@ -1076,6 +1070,7 @@ if (importedMarkers.length === 0) {
     return;
 }
 
+resetPointFilters();
 showAllMarkers();
 selectedMarkerIds = importedMarkers.map(marker => marker.id);
 updateNavTree();
@@ -1135,7 +1130,7 @@ updateNavTree();
 function changeMarkerColor(color) {
 color = normalizeMarkerColor(color);
 if (selectedMarkerIds.length === 0) {
-    alert('Сначала выберите маркеры, нажав на них в списке или на карте');
+    alert('Сначала выберите точки флажками в списке');
     return;
 }
 
@@ -1157,6 +1152,7 @@ if (colorChangeTimer) clearTimeout(colorChangeTimer);
 colorChangeTimer = setTimeout(sendColorUpdates, 1000);
 
 updateNavTree();
+if (selectedMarkerIds.includes(activePointId)) showPointInfo(getMarkerById(activePointId));
 }
 
 function sendColorUpdates() {
@@ -1205,7 +1201,7 @@ if (index !== -1) {
 
     updateNavTree();
     updateSelectedPointsList();
-    document.getElementById('point-info').innerHTML = 'Выберите точку на карте или в списке';
+    if (activePointId === id) closePointInfo();
 }
 }
 
@@ -1243,62 +1239,30 @@ addPointClickEnabled = false;
 }
 
 function searchPoints() {
-const searchText = document.getElementById('search-input').value.toLowerCase().trim();
-const resultsContainer = document.getElementById('search-results');
-
-if (!searchText) {
-    resultsContainer.style.display = 'none';
-    showAllMarkers();
-    return;
+    document.getElementById('search-results').style.display = 'none';
+    updateNavTree();
 }
 
-// Ищем точки только по названию
-const results = markerData.filter(marker =>
-    marker.name && String(marker.name).toLowerCase().includes(searchText)
-);
-
-markerData.forEach(marker => {
-    setMarkerVisibility(marker.id, false);
-});
-
-// Отображаем результаты
-if (results.length === 0) {
-    resultsContainer.innerHTML = '<div class="search-result-item">Ничего не найдено</div>';
-} else {
-    resultsContainer.innerHTML = '';
-    results.forEach(marker => {
-        setMarkerVisibility(marker.id, true);
-        const fileCount = marker.fileNames ? marker.fileNames.length : 0;
-        const resultItem = document.createElement('div');
-        resultItem.className = 'search-result-item';
-        resultItem.innerHTML = `
-            <div>${escapeHtml(String(marker.name || ''))}</div>
-            <small style="color: #666;">Файлов: ${fileCount}</small>
-        `;
-
-        // Добавляем обработчик клика для перехода к точке
-        resultItem.addEventListener('click', function() {
-            showPointInfo(marker);
-            toggleMarkerSelection(marker.id);
-            map.panTo(marker.marker.getLatLng());
-            marker.marker.openPopup();
-
-            // Скрываем результаты после выбора
-            resultsContainer.style.display = 'none';
-        });
-
-        resultsContainer.appendChild(resultItem);
-    });
+function resetPointFilters() {
+    selectedFilterColors.clear();
+    document.getElementById('search-input').value = '';
+    document.getElementById('point-filter').value = 'all';
+    searchPoints();
 }
 
-updateNavTree();
-resultsContainer.style.display = 'block';
+function fitFilteredPoints() {
+    const points = filteredPoints();
+    if (!points.length) return;
+    const bounds = L.featureGroup(points.map(point => point.marker)).getBounds();
+    map.fitBounds(bounds, { padding: [40, 40], maxZoom: 15 });
+    closePopup();
 }
 
 // Обработчики событий для элементов управления цветом
 document.getElementById('apply-color').addEventListener('click', function() {
 const color = document.getElementById('marker-color').value;
 changeMarkerColor(color);
+closeSelectionTools();
 });
 
 // Делегирование событий для цветовых опций
@@ -1311,8 +1275,10 @@ if (colorOption) {
     // Обновляем визуальное выделение
     document.querySelectorAll('.color-option').forEach(function(opt) {
         opt.classList.remove('selected');
+        opt.setAttribute('aria-pressed', 'false');
     });
     colorOption.classList.add('selected');
+    colorOption.setAttribute('aria-pressed', 'true');
 }
 });
 
@@ -1322,14 +1288,28 @@ const color = this.value;
 // Обновляем визуальное выделение
 document.querySelectorAll('.color-option').forEach(function(opt) {
     opt.classList.remove('selected');
+    opt.setAttribute('aria-pressed', 'false');
     if (opt.getAttribute('data-color') === color) {
         opt.classList.add('selected');
+        opt.setAttribute('aria-pressed', 'true');
     }
 });
 });
 
 // Обработчики событий для поиска
 document.getElementById('search-btn').addEventListener('click', searchPoints);
+document.getElementById('search-input').addEventListener('input', searchPoints);
+document.getElementById('point-filter').addEventListener('change', searchPoints);
+document.getElementById('point-filter').addEventListener('click', function() { togglePopup('filter-menu', 'point-filter'); });
+Object.keys(pointFilterNames).forEach(value => {
+    document.getElementById('filter-' + value).addEventListener('click', function() {
+        document.getElementById('point-filter').value = value;
+        closePopup(true);
+        searchPoints();
+    });
+});
+document.getElementById('reset-filters').addEventListener('click', resetPointFilters);
+document.getElementById('fit-points-btn').addEventListener('click', fitFilteredPoints);
 
 document.getElementById('search-input').addEventListener('keypress', function(e) {
 if (e.key === 'Enter') {
@@ -1343,22 +1323,82 @@ document.getElementById('show-all-btn').addEventListener('click', showAllMarkers
 document.getElementById('hide-selected-btn').addEventListener('click', hideSelectedMarkers);
 document.getElementById('show-selected-btn').addEventListener('click', showSelectedMarkers);
 
+document.getElementById('selection-color-toggle').addEventListener('click', function() {
+    toggleSelectionTool('selection-colors', 'selection-color-toggle');
+});
+document.getElementById('list-menu-toggle').addEventListener('click', function() {
+    togglePopup('list-menu', 'list-menu-toggle');
+});
+document.getElementById('point-menu-toggle').addEventListener('click', function() {
+    if (activePointId !== null) togglePopup('point-menu', 'point-menu-toggle');
+});
+window.addEventListener('resize', function() { closePopup(); updateMapSize(); });
+window.addEventListener('blur', function() { closePopup(); });
+// Qt's browser may not support :focus-visible. Include the separate popup layer
+// so all map controls distinguish keyboard navigation from mouse interaction.
+function setPointListKeyboardMode(enabled) {
+    ['web-content', 'menu-layer'].forEach(function(id) {
+        const content = document.getElementById(id);
+        if (enabled) content.classList.add('keyboard-navigation');
+        else content.classList.remove('keyboard-navigation');
+    });
+}
+document.addEventListener('pointerdown', function() { setPointListKeyboardMode(false); }, true);
+document.addEventListener('mousedown', function() { setPointListKeyboardMode(false); }, true);
+document.addEventListener('keydown', function(event) {
+    if (['Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(event.key)) setPointListKeyboardMode(true);
+    if (!activePopup) return;
+    if (event.key === 'Escape') {
+        event.preventDefault();
+        closePopup(true);
+    } else if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && activePopup.panel.classList.contains('tools-menu')) {
+        const buttons = Array.from(activePopup.panel.querySelectorAll('button')).filter(button => !button.hidden && !button.disabled);
+        if (!buttons.length) return;
+        event.preventDefault();
+        const index = buttons.indexOf(document.activeElement);
+        const next = index < 0 ? (event.key === 'ArrowDown' ? 0 : buttons.length - 1) : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+        buttons[next].focus();
+    }
+});
+['edit-selected-btn', 'hide-selected-btn', 'show-selected-btn', 'delete-selected-btn'].forEach(function(id) {
+    document.getElementById(id).addEventListener('click', closeSelectionTools);
+});
+
 // Обработчики для управления выделением
 document.getElementById('select-all-btn').addEventListener('click', selectAllMarkers);
 document.getElementById('deselect-all-btn').addEventListener('click', deselectAllMarkers);
 
-// Обработчик для сворачивания/разворачивания навигационного дерева
-document.getElementById('toggle-nav-tree').addEventListener('click', function() {
-const content = document.getElementById('nav-tree-content');
-const icon = this;
-
-if (content.classList.contains('expanded')) {
-    content.classList.remove('expanded');
-    icon.innerHTML = '▼';
-} else {
-    content.classList.add('expanded');
-    icon.innerHTML = '▲';
-}
+document.getElementById('edit-selected-btn').addEventListener('click', function() {
+    const activeBridge = getBridge();
+    if (selectedMarkerIds.length === 1 && activeBridge) activeBridge.editPoint(selectedMarkerIds[0]);
+});
+document.getElementById('delete-selected-btn').addEventListener('click', removeSelectedPoints);
+document.getElementById('close-point-info').addEventListener('click', closePointInfo);
+document.getElementById('edit-point-btn').addEventListener('click', function() {
+    const activeBridge = getBridge();
+    if (activePointId !== null && activeBridge) activeBridge.editPoint(activePointId);
+});
+document.getElementById('locate-point-btn').addEventListener('click', function() {
+    const marker = getMarkerById(activePointId);
+    if (marker) {
+        setMarkerVisibility(marker.id, true);
+        map.panTo(marker.marker.getLatLng());
+        updateNavTree();
+    }
+    closePointMenu();
+});
+document.getElementById('delete-point-btn').addEventListener('click', function() {
+    const activeBridge = getBridge();
+    if (activePointId !== null && activeBridge) activeBridge.removePoint(activePointId);
+});
+document.getElementById('toggle-panel').addEventListener('click', function() {
+    const content = document.getElementById('web-content');
+    closePopup();
+    const collapsed = content.classList.toggle('panel-hidden');
+    this.setAttribute('aria-expanded', String(!collapsed));
+    this.setAttribute('aria-label', collapsed ? 'Показать список точек' : 'Скрыть список точек');
+    this.title = collapsed ? 'Показать список точек' : 'Скрыть список точек';
+    updateMapSize();
 });
 
 // Скрываем результаты поиска при клике вне области поиска
@@ -1369,9 +1409,25 @@ const searchResults = document.getElementById('search-results');
 if (!searchContainer.contains(e.target)) {
     searchResults.style.display = 'none';
 }
+if (activePopup) {
+    if (activePopup.panel.contains(e.target)) {
+        if (activePopup.panel.classList.contains('tools-menu') && e.target.closest('button')) closePopup();
+    } else if (!activePopup.trigger.contains(e.target)) {
+        closePopup();
+    }
+}
 });
 
 // Инициализация карты
 initPoints();
+updateNavTree();
+updateSelectedPointsList();
 
-function updatePoints(points) { clearMarkers(); enqueueMarkers(points); }
+function updatePoints(points) {
+    const view = { active: activePointId, selected: selectedMarkerIds.slice(), visibility: new Map(markerData.map(marker => [marker.id, marker.visible])), scrollTop: document.getElementById('nav-tree-content').scrollTop };
+    clearMarkers();
+    if (points && points.length) {
+        pointViewToRestore = view;
+        enqueueMarkers(points);
+    }
+}

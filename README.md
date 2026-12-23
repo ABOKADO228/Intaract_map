@@ -16,6 +16,14 @@
 
 [GitHub Actions](https://github.com/ABOKADO228/Intaract_map/actions) проверяет и собирает компоненты независимо. Теги `mobile-vX.Y.Z`, `desktop-vX.Y.Z` и `server-vX.Y.Z` публикуют три отдельных типа релизов с собственными версиями, сборкой, иконкой и SHA-256. Сбой одного компонента не блокирует другие. [Настройка и выпуск версии](.github/CI.md).
 
+## Релизы 0.0.4
+
+- [Desktop 0.0.4](https://github.com/ABOKADO228/Intaract_map/releases/tag/desktop-v0.0.4): обновлённый интерфейс карты и пользователей, фирменные иконки, исправленные меню, формы точек и настройки ИИ. При обновлении сохраняйте `data/`.
+- [Mobile 0.0.4](https://github.com/ABOKADO228/Intaract_map/releases/tag/mobile-v0.0.4): подписанный Android APK с обновлённым выбором цвета точек и групповыми действиями. Устанавливайте поверх предыдущей release-версии.
+- [Server 0.0.4](https://github.com/ABOKADO228/Intaract_map/releases/tag/server-v0.0.4): исправления авторизации Yandex AI Studio и диагностики настроек ИИ. Сохраняйте `.env`, имя Compose-проекта и volume PostgreSQL.
+
+Клиенты совместимы с Server 0.0.3 или новее. Для ИИ рекомендуется Server 0.0.4 с настроенным адресом провайдера. Сборки содержат только приложение, без тестовых точек, учётных записей и API-ключей.
+
 ## Релизы 0.0.3
 
 - [Desktop 0.0.3](https://github.com/ABOKADO228/Intaract_map/releases/tag/desktop-v0.0.3) — вход, роли, вкладка пользователей и обновлённый ИИ-чат. При обновлении сохраняйте `data/`.
