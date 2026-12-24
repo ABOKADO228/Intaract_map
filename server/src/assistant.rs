@@ -56,29 +56,7 @@ impl Assistant {
             ..Default::default()
         };
         let text = self.completion(&input, json!({})).await?;
-        let reply: FileReply = serde_json::from_str(&text)
-            .map_err(|_| upstream("ИИ вернул некорректный разбор файла. Повторите запрос."))?;
-        if reply.answer.trim().is_empty()
-            || reply.answer.len() > 32000
-            || reply.points.len() > MAX_POINTS
-        {
-            return Err(upstream("ИИ вернул недопустимый разбор файла."));
-        }
-        let mut points = Vec::new();
-        for draft in reply.points {
-            if draft
-                .lat
-                .is_some_and(|v| !v.is_finite() || !(-90.0..=90.0).contains(&v))
-                || draft
-                    .lng
-                    .is_some_and(|v| !v.is_finite() || !(-180.0..=180.0).contains(&v))
-            {
-                return Err(upstream("ИИ предложил недопустимые координаты файла."));
-            }
-            points
-                .push(serde_json::to_value(draft).map_err(|_| upstream("Некорректная точка ИИ."))?);
-        }
-        Ok((reply.answer, points))
+        parse_file_reply(&text)
     }
     async fn reply(&self, input: &ChatInput, context: Value) -> Result<ChatReply> {
         parse_reply(&self.completion(input, context).await?, &input.mode)
@@ -279,14 +257,7 @@ pub(crate) struct ChatReply {
     demo: bool,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct FileReply {
-    answer: String,
-    points: Vec<FileDraft>,
-}
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Serialize)]
 struct FileDraft {
     lat: Option<f64>,
     lng: Option<f64>,
@@ -297,39 +268,253 @@ struct FileDraft {
     comments: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Draft {
-    lat: f64,
-    lng: f64,
-    name: Option<String>,
-    deep: Option<String>,
-    filters: Option<String>,
-    debit: Option<String>,
-    comments: Option<String>,
+fn extract_json_object(raw: &str) -> Option<serde_json::Map<String, Value>> {
+    let mut s = raw.trim().trim_start_matches('\u{feff}').trim();
+    if let Some(after_think) = s.strip_prefix("<think>")
+        && let Some((_, rest)) = after_think.split_once("</think>")
+    {
+        s = rest.trim();
+    }
+    if let Some(rest) = s.strip_prefix("```") {
+        let rest = rest
+            .split_once('\n')
+            .map(|(_, body)| body)
+            .unwrap_or(rest.trim_start_matches("json").trim_start_matches("JSON"));
+        if let Some((body, _)) = rest.rsplit_once("```") {
+            s = body.trim();
+        }
+    }
+    if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(s) {
+        return Some(map);
+    }
+    let start = s.find('{')?;
+    let end = s.rfind('}')?;
+    if start < end
+        && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&s[start..=end])
+    {
+        return Some(map);
+    }
+    None
 }
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ModelReply {
-    answer: String,
-    points: Vec<Draft>,
+
+fn has_forbidden_point_fields(obj: &serde_json::Map<String, Value>) -> bool {
+    for key in ["id", "fileName", "fileNames", "file_name", "file_names"] {
+        if let Some(val) = obj.get(key) {
+            let empty = match val {
+                Value::Null => true,
+                Value::String(s) => s.trim().is_empty(),
+                Value::Array(a) => a.is_empty(),
+                _ => false,
+            };
+            if !empty {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn parse_optional_coord(
+    val: Option<&Value>,
+    min: f64,
+    max: f64,
+) -> std::result::Result<Option<f64>, ()> {
+    let Some(val) = val else {
+        return Ok(None);
+    };
+    let parsed = match val {
+        Value::Null => return Ok(None),
+        Value::Number(n) => n.as_f64().ok_or(())?,
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty()
+                || matches!(
+                    trimmed.to_lowercase().as_str(),
+                    "null" | "none" | "unknown" | "n/a" | "неизвестно" | "нет" | "-" | "—"
+                )
+            {
+                return Ok(None);
+            }
+            trimmed.replace(',', ".").parse::<f64>().map_err(|_| ())?
+        }
+        _ => return Err(()),
+    };
+    if !parsed.is_finite() || !(min..=max).contains(&parsed) {
+        return Err(());
+    }
+    Ok(Some(parsed))
+}
+
+fn parse_optional_text(val: Option<&Value>) -> std::result::Result<Option<String>, ()> {
+    let Some(val) = val else {
+        return Ok(None);
+    };
+    match val {
+        Value::Null => Ok(None),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(s.clone()))
+            }
+        }
+        Value::Number(n) => Ok(Some(n.to_string())),
+        Value::Bool(b) => Ok(Some(b.to_string())),
+        Value::Array(items) => {
+            let mut parts = Vec::new();
+            for item in items {
+                match item {
+                    Value::Null => {}
+                    Value::String(s) if !s.trim().is_empty() => parts.push(s.trim().to_string()),
+                    Value::Number(n) => parts.push(n.to_string()),
+                    Value::Bool(b) => parts.push(b.to_string()),
+                    Value::String(_) => {}
+                    _ => return Err(()),
+                }
+            }
+            if parts.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(parts.join(", ")))
+            }
+        }
+        Value::Object(_) => Err(()),
+    }
+}
+
+fn extract_points_array(
+    map: &serde_json::Map<String, Value>,
+) -> std::result::Result<Vec<Value>, ()> {
+    match map.get("points") {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(arr)) => Ok(arr.clone()),
+        Some(Value::Object(_)) => Ok(vec![map["points"].clone()]),
+        _ => Err(()),
+    }
+}
+
+fn parse_file_reply(text: &str) -> Result<(String, Vec<Value>)> {
+    let Some(map) = extract_json_object(text) else {
+        eprintln!("AI file parse error: response is not a JSON object");
+        return Err(upstream(
+            "ИИ вернул некорректный разбор файла. Повторите запрос.",
+        ));
+    };
+    let raw_points = extract_points_array(&map).map_err(|_| {
+        eprintln!(
+            "AI file parse error: invalid points container; keys={:?}",
+            map.keys().collect::<Vec<_>>()
+        );
+        upstream("ИИ вернул некорректный разбор файла. Повторите запрос.")
+    })?;
+    if raw_points.len() > MAX_POINTS {
+        return Err(upstream("ИИ вернул недопустимый разбор файла."));
+    }
+    let answer = ["answer", "explanation", "message"]
+        .into_iter()
+        .find_map(|k| map.get(k).and_then(Value::as_str))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            if !raw_points.is_empty() {
+                Some("Файл обработан ИИ.".into())
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| {
+            eprintln!(
+                "AI file parse error: empty answer and points; keys={:?}",
+                map.keys().collect::<Vec<_>>()
+            );
+            upstream("ИИ вернул недопустимый разбор файла.")
+        })?;
+    if answer.len() > 32000 {
+        return Err(upstream("ИИ вернул недопустимый разбор файла."));
+    }
+    let mut points = Vec::with_capacity(raw_points.len());
+    for raw in raw_points {
+        let Some(obj) = raw.as_object() else {
+            eprintln!("AI file parse error: point entry is not an object");
+            return Err(upstream(
+                "ИИ вернул некорректный разбор файла. Повторите запрос.",
+            ));
+        };
+        if has_forbidden_point_fields(obj) {
+            return Err(upstream("ИИ вернул недопустимый разбор файла."));
+        }
+        let lat = parse_optional_coord(obj.get("lat"), -90.0, 90.0)
+            .map_err(|_| upstream("ИИ предложил недопустимые координаты файла."))?;
+        let lng = parse_optional_coord(obj.get("lng"), -180.0, 180.0)
+            .map_err(|_| upstream("ИИ предложил недопустимые координаты файла."))?;
+        let field_err = |field: &str| {
+            eprintln!("AI file parse error: invalid field type for {field}");
+            upstream("ИИ вернул некорректный разбор файла. Повторите запрос.")
+        };
+        let draft = FileDraft {
+            lat,
+            lng,
+            name: parse_optional_text(obj.get("name")).map_err(|_| field_err("name"))?,
+            deep: parse_optional_text(obj.get("deep")).map_err(|_| field_err("deep"))?,
+            filters: parse_optional_text(obj.get("filters")).map_err(|_| field_err("filters"))?,
+            debit: parse_optional_text(obj.get("debit")).map_err(|_| field_err("debit"))?,
+            comments: parse_optional_text(obj.get("comments"))
+                .map_err(|_| field_err("comments"))?,
+        };
+        points.push(serde_json::to_value(draft).map_err(|_| upstream("Некорректная точка ИИ."))?);
+    }
+    Ok((answer, points))
 }
 
 fn parse_reply(text: &str, mode: &str) -> Result<ChatReply> {
-    let reply: ModelReply = serde_json::from_str(text)
+    let Some(map) = extract_json_object(text) else {
+        return Err(upstream(
+            "ИИ вернул некорректное предложение. Попробуйте уточнить запрос.",
+        ));
+    };
+    let answer = map
+        .get("answer")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .ok_or_else(|| {
+            upstream("ИИ вернул некорректное предложение. Попробуйте уточнить запрос.")
+        })?;
+    let raw_points = extract_points_array(&map)
         .map_err(|_| upstream("ИИ вернул некорректное предложение. Попробуйте уточнить запрос."))?;
-    if reply.answer.trim().is_empty()
-        || reply.answer.len() > 32000
-        || reply.points.len() > MAX_POINTS
-        || (mode != "create" && !reply.points.is_empty())
+    if answer.trim().is_empty()
+        || answer.len() > 32000
+        || raw_points.len() > MAX_POINTS
+        || (mode != "create" && !raw_points.is_empty())
     {
         return Err(upstream("ИИ вернул недопустимое предложение."));
     }
-    let mut points = Vec::new();
-    for draft in reply.points {
-        let mut point: Point = serde_json::from_value(json!({"lat":draft.lat, "lng":draft.lng,
-            "name":draft.name, "deep":draft.deep, "filters":draft.filters,
-            "debit":draft.debit, "comments":draft.comments}))
+    let mut points = Vec::with_capacity(raw_points.len());
+    for raw in raw_points {
+        let Some(obj) = raw.as_object() else {
+            return Err(upstream("Некорректная точка ИИ."));
+        };
+        if has_forbidden_point_fields(obj) {
+            return Err(upstream("ИИ вернул недопустимое предложение."));
+        }
+        let lat = parse_optional_coord(obj.get("lat"), -90.0, 90.0)
+            .ok()
+            .flatten()
+            .ok_or_else(|| upstream("ИИ предложил недопустимые координаты."))?;
+        let lng = parse_optional_coord(obj.get("lng"), -180.0, 180.0)
+            .ok()
+            .flatten()
+            .ok_or_else(|| upstream("ИИ предложил недопустимые координаты."))?;
+        let mut point: Point = serde_json::from_value(json!({
+            "lat": lat,
+            "lng": lng,
+            "name": parse_optional_text(obj.get("name")).map_err(|_| upstream("Некорректная точка ИИ."))?,
+            "deep": parse_optional_text(obj.get("deep")).map_err(|_| upstream("Некорректная точка ИИ."))?,
+            "filters": parse_optional_text(obj.get("filters")).map_err(|_| upstream("Некорректная точка ИИ."))?,
+            "debit": parse_optional_text(obj.get("debit")).map_err(|_| upstream("Некорректная точка ИИ."))?,
+            "comments": parse_optional_text(obj.get("comments")).map_err(|_| upstream("Некорректная точка ИИ."))?,
+        }))
         .map_err(|_| upstream("Некорректная точка ИИ."))?;
         point
             .normalize()
@@ -337,7 +522,7 @@ fn parse_reply(text: &str, mode: &str) -> Result<ChatReply> {
         points.push(point);
     }
     Ok(ChatReply {
-        answer: reply.answer,
+        answer,
         points,
         demo: false,
     })
@@ -615,5 +800,35 @@ mod tests {
         .unwrap();
         assert!(!reply.points[0].id.is_empty());
         assert!(reply.points[0].file_names.is_empty());
+    }
+
+    #[test]
+    fn file_reply_handles_fences_numbers_arrays_and_rejects_smuggled_fields() {
+        let fenced = "<think>разбираю замер</think>\n```json\n{\"answer\":\"Готово\",\"extra\":true,\"points\":[{\"name\":\"Лужки скв. 007\",\"lat\":\"\",\"lng\":\"неизвестно\",\"deep\":45.5,\"filters\":[\"17-20\",\"26-34\"],\"debit\":3.2,\"comments\":\"CAR\",\"id\":null,\"fileNames\":[],\"unit\":\"m\"}]}\n```";
+        let (answer, points) = parse_file_reply(fenced).unwrap();
+        assert_eq!(answer, "Готово");
+        assert_eq!(points.len(), 1);
+        assert!(points[0]["lat"].is_null());
+        assert!(points[0]["lng"].is_null());
+        assert_eq!(points[0]["name"], "Лужки скв. 007");
+        assert_eq!(points[0]["deep"], "45.5");
+        assert_eq!(points[0]["filters"], "17-20, 26-34");
+        assert_eq!(points[0]["debit"], "3.2");
+
+        let comma_coords =
+            r#"{"answer":"ok","points":{"name":"A","lat":"59,458732","lng":"29,287225"}}"#;
+        let (_, single) = parse_file_reply(comma_coords).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!(single[0]["lat"], 59.458732);
+        assert_eq!(single[0]["lng"], 29.287225);
+
+        for bad_reply in [
+            r#"{"answer":"ok","points":[{"name":"A","id":"existing"}]}"#,
+            r#"{"answer":"ok","points":[{"name":"A","fileNames":["secret.car"]}]}"#,
+            r#"{"answer":"ok","points":[{"name":"A","lat":95,"lng":30}]}"#,
+            r#"{"answer":"ok","points":[{"name":"A","lat":"not-a-number","lng":30}]}"#,
+        ] {
+            assert!(parse_file_reply(bad_reply).is_err(), "{bad_reply}");
+        }
     }
 }
