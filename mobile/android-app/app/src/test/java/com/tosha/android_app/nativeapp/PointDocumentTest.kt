@@ -34,6 +34,18 @@ class PointDocumentTest {
         assertEquals("m1", out[1].getString("target"))
         assertEquals("row:0", out[2].getString("target"))
     }
+    @Test fun colorForDepthMatchesRequestedRanges() {
+        assertEquals("#2ed573", colorForDepth("0"))
+        assertEquals("#2ed573", colorForDepth("45 м"))
+        assertEquals("#2ed573", colorForDepth("50"))
+        assertEquals("#4361ee", colorForDepth("75 м"))
+        assertEquals("#4361ee", colorForDepth("80"))
+        assertEquals("#a55eea", colorForDepth("95 м"))
+        assertEquals("#a55eea", colorForDepth("110"))
+        assertEquals("#ffa502", colorForDepth("125,5 м"))
+        assertNull(colorForDepth(""))
+        assertNull(colorForDepth(null))
+    }
     private fun point(id: String = "p", name: String = "Field") = JSONObject().put("id", id).put("lat", 59.93).put("lng", 30.34).put("name", name)
     private fun reply(status: String, current: JSONObject?) = JSONObject().put("status", status).put("current", current ?: JSONObject.NULL)
 

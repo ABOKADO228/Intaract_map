@@ -4,6 +4,18 @@ var existingFiles = [];
 var initialFormData = window.initialFormData || null;
 var pendingFileReads = 0;
 var submitting = false;
+var manualColorChosen = false;
+
+function colorForDepth(raw) {
+    const match = String(raw || '').match(/\d+(?:[.,]\d+)?/);
+    if (!match) return null;
+    const depth = parseFloat(match[0].replace(',', '.'));
+    if (!Number.isFinite(depth) || depth < 0 || depth >= 20000) return null;
+    if (depth <= 50) return '#2ed573';
+    if (depth <= 80) return '#4361ee';
+    if (depth <= 110) return '#a55eea';
+    return '#ffa502';
+}
 
 function showFormMessage(message) {
     const element = document.getElementById('form-message');
@@ -100,6 +112,7 @@ function applyInitialData() {
     });
 
     if (initialFormData.color) {
+        manualColorChosen = true;
         setFormColor(initialFormData.color);
     }
 
@@ -117,11 +130,18 @@ function applyInitialData() {
 // Обработчики цветовых опций
 document.querySelectorAll('.color-option').forEach(function(option) {
     option.addEventListener('click', function() {
+        manualColorChosen = true;
         setFormColor(this.getAttribute('data-color'));
         savePointDraft();
     });
 });
-document.getElementById('customColor').addEventListener('input', function() { setFormColor(this.value); savePointDraft(); });
+document.getElementById('customColor').addEventListener('input', function() { manualColorChosen = true; setFormColor(this.value); savePointDraft(); });
+document.getElementById('deep').addEventListener('input', function() {
+    if (!initialFormData && !manualColorChosen) {
+        const autoColor = colorForDepth(this.value);
+        if (autoColor) { setFormColor(autoColor); savePointDraft(); }
+    }
+});
 document.getElementById('cancel-btn').addEventListener('click', cancelForm);
 document.addEventListener('keydown', function(event) {
     if (event.key === 'Escape') cancelForm();

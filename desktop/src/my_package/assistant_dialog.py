@@ -725,8 +725,16 @@ class AssistantDialog(QDialog):
         self.model.setPlaceholderText("gpt://<Folder ID>/qwen4-35b-a3b" if yandex else "Название модели у провайдера")
         mcp_note = ""
         if data.get("mcp_endpoint"):
-            base = getattr(self.api, "base_url", "") or getattr(getattr(self.api, "remote", None), "base_url", "")
-            mcp_url = f"{base.rstrip('/')}{data['mcp_endpoint']}" if base else str(data["mcp_endpoint"])
+            base = str(getattr(self.api, "base_url", "") or getattr(getattr(self.api, "remote", None), "base_url", "")).strip()
+            if base:
+                parts = urlsplit(base)
+                if parts.scheme and parts.netloc:
+                    base = f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
+                else:
+                    base = base.rstrip("/")
+                mcp_url = f"{base}{data['mcp_endpoint']}"
+            else:
+                mcp_url = str(data["mcp_endpoint"])
             mcp_note = f"\nMCP-сервер: {mcp_url}"
         self.provider.setText((f"Провайдер: {name}\nАдрес API: {self.provider_url}" if self.provider_url else "Провайдер не настроен на сервере карты.") + mcp_note)
         self.credentials_changed()

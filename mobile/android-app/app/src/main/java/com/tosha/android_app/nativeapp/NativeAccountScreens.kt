@@ -101,7 +101,8 @@ internal fun matchesPoint(point: JSONObject, query: String): Boolean {
     var chooseColor by remember { mutableStateOf(false) }
     var color by remember { mutableStateOf(DEFAULT_POINT_COLOR) }
     val all = state.document.getJSONObject("points").items().map { it.second as JSONObject }.sortedBy { it.textValue("name").lowercase() }
-    val availableColors = all.map { expandedPointColor(it.optString("color")) }.distinct()
+    val colorCounts = all.groupingBy { expandedPointColor(it.optString("color")) }.eachCount()
+    val availableColors = colorCounts.keys.toList()
     val points = all.filter { point ->
         matchesPoint(point, query) &&
             (!onlyWithFiles || pointFileNames(point).isNotEmpty()) &&
@@ -117,7 +118,12 @@ internal fun matchesPoint(point: JSONObject, query: String): Boolean {
                 FilterChip(
                     selected = filterColor == swatch,
                     onClick = { filterColor = if (filterColor == swatch) null else swatch },
-                    label = { Surface(Modifier.size(14.dp), shape = androidx.compose.foundation.shape.CircleShape, color = Color(android.graphics.Color.parseColor(swatch))) {} },
+                    label = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(Modifier.size(12.dp), shape = androidx.compose.foundation.shape.CircleShape, color = Color(android.graphics.Color.parseColor(swatch))) {}
+                            Text("${colorCounts[swatch] ?: 0}")
+                        }
+                    },
                 )
             }
             if (onlyWithFiles || filterColor != null) {
@@ -127,7 +133,7 @@ internal fun matchesPoint(point: JSONObject, query: String): Boolean {
     }
     Text("Найдено: ${points.size} из ${all.size}", style = MaterialTheme.typography.bodySmall)
     if (all.isNotEmpty()) {
-        if (!coloring) OutlinedButton(onClick = { coloring = true }, enabled = !state.busy) { Text("Раскрасить точки") }
+        if (!coloring) OutlinedButton(onClick = { coloring = true }, enabled = !state.busy) { Text("Выбрать точки") }
         else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { selected = selectedIds + points.map { it.getString("id") } }, enabled = !state.busy) { Text("Выбрать найденные") }

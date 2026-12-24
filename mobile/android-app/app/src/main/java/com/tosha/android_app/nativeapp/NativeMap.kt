@@ -121,16 +121,21 @@ internal fun NativeMap(vm: NativeViewModel, state: NativeState, modifier: Modifi
     val areaSignature = state.areas.joinToString { it.getString("id") }
     LaunchedEffect(map, areaSignature) {
         map?.setStyle(Style.Builder().fromJson(mapStyle(vm, state.areas))) { style ->
-            style.addSource(GeoJsonSource("well-points", pointFeatures(latestState.document)))
+            style.addSource(GeoJsonSource("well-points", pointFeatures(latestState.document, latestState.highlightedIds)))
             style.addLayer(CircleLayer("wells", "well-points").withProperties(circleRadius(7f), circleColor(Expression.get("color")), circleStrokeWidth(2f), circleStrokeColor(Color.WHITE)))
+            style.addLayer(
+                CircleLayer("wells-highlight", "well-points")
+                    .withFilter(Expression.eq(Expression.get("highlighted"), Expression.literal(true)))
+                    .withProperties(circleRadius(12f), circleColor(Expression.get("color")), circleStrokeWidth(4f), circleStrokeColor(Color.parseColor("#f59e0b")))
+            )
             style.addLayer(SymbolLayer("well-labels", "well-points").withProperties(
                 textField(Expression.get("name")), textFont(arrayOf("Noto Sans Regular")), textSize(12f),
                 textOffset(arrayOf(0f, 1.5f)), textColor(Color.rgb(36, 78, 60)), textHaloColor(Color.WHITE), textHaloWidth(1f)
             ).also { it.minZoom = 15f })
         }
     }
-    LaunchedEffect(state.document.toString(), map) {
-        map?.style?.getSourceAs<GeoJsonSource>("well-points")?.setGeoJson(pointFeatures(state.document))
+    LaunchedEffect(state.document.toString(), state.highlightedIds, map) {
+        map?.style?.getSourceAs<GeoJsonSource>("well-points")?.setGeoJson(pointFeatures(state.document, state.highlightedIds))
     }
     LaunchedEffect(state.focus, map) {
         state.focus?.let { map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(it[0], it[1]), it[2])) }
@@ -138,12 +143,14 @@ internal fun NativeMap(vm: NativeViewModel, state: NativeState, modifier: Modifi
     AndroidView(factory = { view }, modifier = modifier.semantics { contentDescription = "Карта" })
 }
 
-private fun pointFeatures(document: JSONObject): FeatureCollection = FeatureCollection.fromFeatures(
+private fun pointFeatures(document: JSONObject, highlightedIds: Set<String> = emptySet()): FeatureCollection = FeatureCollection.fromFeatures(
     document.getJSONObject("points").items().map { (_, raw) ->
         val p = raw as JSONObject
+        val id = p.getString("id")
         Feature.fromGeometry(Point.fromLngLat(p.getDouble("lng"), p.getDouble("lat"))).also {
-            it.addStringProperty("pointId", p.getString("id")); it.addStringProperty("name", p.textValue("name"))
+            it.addStringProperty("pointId", id); it.addStringProperty("name", p.textValue("name"))
             it.addStringProperty("color", expandedPointColor(p.optString("color")))
+            it.addBooleanProperty("highlighted", id in highlightedIds)
         }
     }
 )

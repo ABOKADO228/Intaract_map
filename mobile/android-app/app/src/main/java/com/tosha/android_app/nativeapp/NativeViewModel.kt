@@ -2,6 +2,7 @@ package com.tosha.android_app.nativeapp
 
 import android.app.Application
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
@@ -27,6 +28,7 @@ internal data class NativeState(
     val busy: Boolean = false, val syncing: Boolean = false, val message: String = "",
     val importPlan: JSONObject? = null, val answer: String = "",
     val focus: List<Double>? = null,
+    val highlightedIds: Set<String> = emptySet(),
     val syncError: String = "",
     val attachments: List<String> = emptyList(),
     val authenticated: Boolean = false, val user: JSONObject = JSONObject(),
@@ -41,6 +43,7 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
     private val mutable = MutableStateFlow(NativeState())
     val state = mutable.asStateFlow()
     private var syncJob: Job? = null
+    private var highlightJob: Job? = null
     private var credentials = JSONObject()
     private var connection = JSONObject()
     private var ai = JSONObject()
@@ -254,7 +257,20 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         require(gesture in addPointGestures.keys)
         db.put("native.controls", JSONObject().put("addPointGesture", gesture).toString()); publish()
     }
-    fun focusPoint(point: JSONObject) { mutable.value = mutable.value.copy(focus = listOf(point.getDouble("lat"), point.getDouble("lng"), 16.0)) }
+    private fun highlightOnMap(ids: Set<String>) {
+        highlightJob?.cancel()
+        mutable.value = mutable.value.copy(highlightedIds = ids)
+        if (ids.isNotEmpty()) {
+            highlightJob = viewModelScope.launch {
+                delay(5000)
+                mutable.value = mutable.value.copy(highlightedIds = emptySet())
+            }
+        }
+    }
+    fun focusPoint(point: JSONObject) {
+        mutable.value = mutable.value.copy(focus = listOf(point.getDouble("lat"), point.getDouble("lng"), 16.0))
+        point.optString("id").takeIf { it.isNotBlank() }?.let { highlightOnMap(setOf(it)) }
+    }
     fun deleteUser(id: String) = operation {
         val users = withContext(Dispatchers.IO) {
             api().request("/auth/users/$id", method = "DELETE")
@@ -276,10 +292,16 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
     }
     fun pointField(field: String, value: String) {
         val p = repo.draft(mapKey(server)).getJSONObject("point").put(field, value)
+        if (field == "color") {
+            p.put("_colorManual", true)
+        } else if (field == "deep" && p.optString("id").isBlank() && !p.optBoolean("_colorManual")) {
+            colorForDepth(value)?.let { p.put("color", it) }
+        }
         updateMap(JSONObject().put("point", p))
     }
     fun savePoint(onDone: () -> Unit) = operation {
         val d = repo.draft(mapKey(server)); val p = d.getJSONObject("point").copyJson()
+        p.remove("_colorManual")
         val color = p.optString("color", DEFAULT_POINT_COLOR).trim()
         require(validPointColor(color)) { "Укажите цвет в формате #RGB или #RRGGBB" }
         p.put("color", color)
@@ -497,6 +519,7 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         if (matched.size == 1) {
             val pt = matched[0]
             mutable.value = mutable.value.copy(focus = listOf(pt.getDouble("lat"), pt.getDouble("lng"), 15.0))
+            highlightOnMap(setOf(pt.getString("id")))
             return
         }
         val minLat = matched.minOf { it.getDouble("lat") }
@@ -512,6 +535,7 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
             else -> 7.0
         }
         mutable.value = mutable.value.copy(focus = listOf((minLat + maxLat) / 2, (minLng + maxLng) / 2, targetZoom))
+        highlightOnMap(matched.map { it.getString("id") }.toSet())
     }
     fun applyAssistantActions(sessionId: String = ai.optString("sessionId"), messageIndex: Int = -1) = operation {
         val address = server
@@ -561,6 +585,65 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
             })
         }
         saveAttachments(files)
+    }
+    fun chooseFolder(treeUri: Uri) = operation {
+        val existing = attachmentPayload?.objects().orEmpty()
+        val combined = withContext(Dispatchers.IO) {
+            val resolver = getApplication<Application>().contentResolver
+            val rootDocId = DocumentsContract.getTreeDocumentId(treeUri)
+            val queue = ArrayDeque<String>()
+            queue.add(rootDocId)
+            val result = existing.toMutableList()
+            val seenNames = existing.map { it.optString("name") }.toMutableSet()
+            var totalBytes = existing.sumOf { Base64.decode(it.optString("data"), Base64.DEFAULT).size }
+            var addedCount = 0
+            while (queue.isNotEmpty()) {
+                val parentId = queue.removeFirst()
+                val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentId)
+                resolver.query(
+                    childrenUri,
+                    arrayOf(
+                        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                        DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    ),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val docId = cursor.getString(0) ?: continue
+                        val name = cursor.getString(1) ?: continue
+                        val mime = cursor.getString(2) ?: ""
+                        if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                            queue.add(docId)
+                        } else if (name.lowercase().endsWith(".car") && name !in seenNames) {
+                            require(result.size < 100) { "В папке больше 100 файлов .car. Выберите подпапку или загрузите частями." }
+                            val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                            val bytes = resolver.openInputStream(docUri)?.use { input ->
+                                val out = java.io.ByteArrayOutputStream()
+                                val buffer = ByteArray(8192)
+                                while (true) {
+                                    val n = input.read(buffer)
+                                    if (n < 0) break
+                                    totalBytes += n
+                                    require(totalBytes <= 24 * 1048576) { "Суммарный размер файлов превышает 24 МиБ. Выберите меньше файлов." }
+                                    out.write(buffer, 0, n)
+                                }
+                                out.toByteArray()
+                            } ?: continue
+                            seenNames.add(name)
+                            result.add(JSONObject().put("name", name).put("data", Base64.encodeToString(bytes, Base64.NO_WRAP)))
+                            addedCount += 1
+                        }
+                    }
+                }
+            }
+            require(addedCount > 0) { "В выбранной папке и подпапках новые файлы .car не найдены" }
+            addedCount to JSONArray(result)
+        }
+        saveAttachments(combined.second)
+        notice("Добавлено .car из папки: ${combined.first}")
     }
     fun removeAttachment(index: Int) = operation { saveAttachments(JSONArray(attachmentPayload?.objects().orEmpty().filterIndexed { i, _ -> i != index })) }
     fun updateImport(plan: JSONObject, address: String = server) { try { storeImport(plan, address); if (address == server) mutable.value = mutable.value.copy(importPlan = plan) } catch (e: Exception) { notice("Правки не сохранены: ${e.message}") } }

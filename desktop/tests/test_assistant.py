@@ -494,15 +494,30 @@ class AssistantTest(unittest.TestCase):
         review.show_plan(plan)
         self.assertFalse(review.apply.isEnabled())
         self.assertFalse(review.accept_all.isHidden())
+        self.assertFalse(review.only_pending.isHidden())
         self.assertIn("4", review.accept_all.text())
+
+        # Test "only pending" filter: mark row 0 created, then toggle filter
+        review.actions[0].setCurrentIndex(review.actions[0].findData("create"))
+        review.only_pending.setChecked(True)
+        self.assertTrue(review.row_groups[0].isHidden())
+        self.assertFalse(review.row_groups[1].isHidden())
+        review.only_pending.setChecked(False)
+        self.assertFalse(review.row_groups[0].isHidden())
 
         review.accept_all.click()
         self.assertEqual(import_problem(review.plan), "")
         self.assertTrue(review.apply.isEnabled())
         self.assertTrue(review.accept_all.isHidden())
+        self.assertTrue(review.only_pending.isHidden())
         self.assertEqual([r["action"] for r in review.plan["rows"]], ["create", "attach", "attach", "skip"])
         self.assertEqual(review.plan["rows"][1]["target"], "m1")
         self.assertEqual(review.plan["rows"][2]["target"], "row:0")
+
+        # Verify MCP URL scheme normalization (Https:// -> https://)
+        self.api.base_url = "Https://31.76.230.250:9443/"
+        self.dialog.show_status({"provider": "https://ai.api.cloud.yandex.net/v1", "model": "", "mcp_endpoint": "/mcp"})
+        self.assertIn("MCP-сервер: https://31.76.230.250:9443/mcp", self.dialog.provider.text())
 
 
 if __name__ == "__main__":

@@ -62,6 +62,21 @@ internal fun importPlanProblem(plan: JSONObject): String? {
     return null
 }
 
+private val FIRST_NUMBER_REGEX = Regex("""\d+(?:[.,]\d+)?""")
+
+internal fun colorForDepth(deep: String?): String? {
+    val raw = deep?.trim().orEmpty()
+    if (raw.isEmpty()) return null
+    val num = FIRST_NUMBER_REGEX.find(raw)?.value?.replace(',', '.')?.toDoubleOrNull() ?: return null
+    if (!num.isFinite() || num < 0.0 || num >= 20_000.0) return null
+    return when {
+        num <= 50.0 -> "#2ed573"
+        num <= 80.0 -> "#4361ee"
+        num <= 110.0 -> "#a55eea"
+        else -> "#ffa502"
+    }
+}
+
 private fun hasValidCoords(point: JSONObject?): Boolean {
     if (point == null) return false
     if (point.opt("lat") !is Number || point.opt("lng") !is Number) return false

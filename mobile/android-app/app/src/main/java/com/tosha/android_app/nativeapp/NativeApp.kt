@@ -49,6 +49,7 @@ internal fun NativeApp(vm: NativeViewModel) {
     LaunchedEffect(screen, state.authenticated) { if (screen == "assistant" && state.authenticated) vm.refreshAiStatus() }
     val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) vm.chooseFiles(it) }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { if (it != null) vm.chooseFolder(it) }
     val pointFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) vm.attachPointFiles(it) }
     val close = { screen = "map" }
     fun openPoint(p: JSONObject?) {
@@ -229,6 +230,8 @@ internal fun NativeApp(vm: NativeViewModel) {
                                 Field("Модель (необязательно)", state.aiDraft.optString("model"), enabled = !state.busy) { vm.updateAi("model", it) }
                                 Field("API-ключ", state.aiDraft.optString("apiKey"), secret = true, enabled = !state.busy) { vm.updateAi("apiKey", it) }
                                 if (state.aiProvider.isNotBlank()) Text("Провайдер: ${state.aiProvider}", style = MaterialTheme.typography.bodySmall)
+                                val serverUrl = state.settings.optString("serverUrl").trimEnd('/')
+                                if (serverUrl.isNotBlank()) Text("MCP-сервер: $serverUrl/mcp", style = MaterialTheme.typography.bodySmall)
                                 Toggle("Запомнить API-ключ на устройстве", state.aiDraft.optBoolean("rememberApiKey")) { vm.updateAi("rememberApiKey", it) }
                                 Text("Для работы нужен API-ключ. Пустая модель использует настройку сервера.", style = MaterialTheme.typography.bodySmall)
                                 Text("Запрос, история и сводки файлов передаются провайдеру через сервер карты. Сервер локально отбирает полезные поля замеров и исключает таблицы кривых. Ключ сохраняется на устройстве только по галочке, без шифрования.", style = MaterialTheme.typography.bodySmall)
@@ -243,7 +246,7 @@ internal fun NativeApp(vm: NativeViewModel) {
                                 }
                                 if (sessions.isNotEmpty()) TextButton(onClick = { confirm = "Удалить все диалоги? Точки останутся." to { vm.deleteSession(null) } }, enabled = !state.busy) { Text("Очистить историю") }
                             }
-                            else -> AssistantChat(state, vm, { picker.launch(arrayOf("*/*")) }, { chatTab = "Настройки" }, { ids -> vm.focusPoints(ids); close() })
+                            else -> AssistantChat(state, vm, { picker.launch(arrayOf("*/*")) }, { folderPicker.launch(null) }, { chatTab = "Настройки" }, { ids -> vm.focusPoints(ids); close() })
                         }
                     }
                 }
@@ -307,7 +310,7 @@ private fun openLocalAttachment(context: Context, file: File, displayName: Strin
     }
 }
 
-@Composable private fun ColumnScope.AssistantChat(state: NativeState, vm: NativeViewModel, pickFiles: () -> Unit, openSettings: () -> Unit, showOnMap: (List<String>) -> Unit) {
+@Composable private fun ColumnScope.AssistantChat(state: NativeState, vm: NativeViewModel, pickFiles: () -> Unit, pickFolder: () -> Unit, openSettings: () -> Unit, showOnMap: (List<String>) -> Unit) {
     val sessionId = state.aiDraft.optString("sessionId")
     val session = state.history.optJSONArray("sessions")?.objects()?.find { it.optString("id") == sessionId }
     val messages = session?.optJSONArray("messages")?.objects().orEmpty()
@@ -396,8 +399,9 @@ private fun openLocalAttachment(context: Context, file: File, displayName: Strin
             }
         }
         OutlinedTextField(value = state.aiDraft.optString("prompt"), onValueChange = { vm.updateAi("prompt", it) }, placeholder = { Text("Сообщение") }, minLines = 1, maxLines = 4, enabled = !state.busy, modifier = Modifier.fillMaxWidth())
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = pickFiles, enabled = !state.busy) { Text("Файлы") }
+            TextButton(onClick = pickFolder, enabled = !state.busy) { Text("Папка") }
             var modeMenu by remember { mutableStateOf(false) }
             Box {
                 TextButton(onClick = { modeMenu = true }, enabled = !state.busy) { Text(if (state.aiDraft.optString("mode", "analyze") == "create") "Точки" else "Анализ") }

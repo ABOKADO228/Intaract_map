@@ -3,7 +3,7 @@ import copy
 import math
 from PyQt5.QtCore import pyqtSignal, Qt
 from PyQt5.QtWidgets import (
-    QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
+    QCheckBox, QFrame, QVBoxLayout, QHBoxLayout, QLabel, QPushButton, QScrollArea,
     QWidget, QGroupBox, QFormLayout, QLineEdit, QComboBox,
     QSizePolicy,
 )
@@ -152,6 +152,10 @@ class ImportReview(QFrame):
         self.counts = QLabel()
         self.counts.setWordWrap(True)
         top_bar.addWidget(self.counts, 1)
+        self.only_pending = QCheckBox("Только требующие выбора")
+        self.only_pending.toggled.connect(self.apply_pending_filter)
+        self.only_pending.hide()
+        top_bar.addWidget(self.only_pending)
         self.accept_all = QPushButton("Согласиться со всеми")
         self.accept_all.clicked.connect(self.accept_all_pending)
         self.accept_all.hide()
@@ -187,7 +191,7 @@ class ImportReview(QFrame):
         layout = QVBoxLayout(content)
         layout.setContentsMargins(0, 0, 8, 0)
         layout.setSizeConstraint(QVBoxLayout.SetMinimumSize)
-        self.fields, self.actions, self.targets = [], [], []
+        self.fields, self.actions, self.targets, self.row_groups = [], [], [], []
         heading = QLabel("Проверьте данные точек и выберите действия. Укажите координаты в системе WGS84. После изменения названий повторите проверку дубликатов.")
         heading.setWordWrap(True)
         layout.addWidget(heading)
@@ -268,6 +272,7 @@ class ImportReview(QFrame):
             self.fields.append(fields)
             self.actions.append(action)
             self.targets.append(target)
+            self.row_groups.append(group)
             action.currentIndexChanged.connect(lambda _, i=index: self.change_action(i))
             target.currentIndexChanged.connect(lambda _, i=index: self.change_target(i))
             layout.addWidget(group)
@@ -322,6 +327,39 @@ class ImportReview(QFrame):
                 edit.setEnabled(action not in {"skip", "attach"})
         self.validate()
 
+    def _row_needs_attention(self, index, row):
+        action = row.get("action") or ""
+        if action not in {"skip", "create", "update", "attach"}:
+            return True
+        if action == "skip":
+            return False
+        if action in {"update", "attach"}:
+            target_id = row.get("target") or ""
+            if not target_id:
+                return True
+            if target_id.startswith("row:"):
+                try:
+                    t = int(target_id[4:])
+                except ValueError:
+                    return True
+                rows = (self.plan or {}).get("rows") or []
+                if t < 0 or t >= index or rows[t].get("action") == "skip" or target_id not in (row.get("previous") or []):
+                    return True
+            else:
+                match_ids = {m.get("id") for m in (row.get("matches") or []) if isinstance(m, dict)}
+                if target_id not in match_ids:
+                    return True
+        if action != "attach" and not _has_valid_coords(row.get("point")):
+            return True
+        return False
+
+    def apply_pending_filter(self):
+        rows = (self.plan or {}).get("rows") or []
+        filter_on = self.only_pending.isChecked()
+        for index, group in enumerate(getattr(self, "row_groups", [])):
+            if index < len(rows):
+                group.setVisible((not filter_on) or self._row_needs_attention(index, rows[index]))
+
     def validate(self):
         # During construction later row controls have not been created yet.
         rows = (self.plan or {}).get("rows") or []
@@ -337,6 +375,12 @@ class ImportReview(QFrame):
         message = import_problem(self.plan)
         self.accept_all.setText(f"Согласиться со всеми ({c_pending})" if c_pending else "Согласиться со всеми")
         self.accept_all.setVisible(bool(message))
+        self.only_pending.setVisible(bool(message) and len(rows) > 1)
+        if not message and self.only_pending.isChecked():
+            self.only_pending.blockSignals(True)
+            self.only_pending.setChecked(False)
+            self.only_pending.blockSignals(False)
+        self.apply_pending_filter()
         self.problem.setText(message)
         self.problem.setVisible(bool(message))
         self.apply.setEnabled(not message)
