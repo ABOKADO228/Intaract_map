@@ -6,6 +6,7 @@ mod auth;
 mod checksum;
 pub mod entities;
 mod error;
+mod geocoder;
 mod handlers;
 pub mod legacy;
 mod models;

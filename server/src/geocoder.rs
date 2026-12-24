@@ -1,0 +1,523 @@
+//! Settlement geocoding via OpenStreetMap Nominatim, biased to the map's existing points region.
+use crate::Point;
+use regex::Regex;
+use serde::Deserialize;
+use std::{collections::HashSet, sync::LazyLock, time::Duration};
+
+const DEFAULT_GEOCODER_URL: &str = "https://nominatim.openstreetmap.org/search";
+
+static STRIP_BOREHOLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?iu)(?:\b(?:скв(?:ажина)?|well|bh)\b\.?\s*№?\s*[\w./-]*|№\s*[\w./-]+)").unwrap()
+});
+static STRIP_TRAILING_RUN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?iu)(?:[_\s.-]+\d{1,2}[а-яa-z]?)+$").unwrap());
+static STRIP_LEADING_NUMS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*\d+(?:[_\s.-]+\d{4,8})?[_\s.-]+").unwrap());
+static STRIP_DATE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\b\d{2}[./-]\d{2}[./-]\d{2,4}\b|\b\d{6,8}\b").unwrap());
+static COMMENT_PLACE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?imu)(?:насел[её]нн?\w*\s+пункт|пос[её]лок|деревня|село|город|адрес|местоположение|участок(?:\s+работ)?)\s*[:=-]\s*([^\n;]+)",
+    )
+    .unwrap()
+});
+
+#[derive(Clone, Debug)]
+pub(crate) struct MapRegion {
+    pub left: f64,
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub center_lat: f64,
+    pub center_lng: f64,
+}
+
+impl MapRegion {
+    pub(crate) fn from_points(points: &[Point]) -> Option<Self> {
+        let valid: Vec<&Point> = points
+            .iter()
+            .filter(|p| {
+                p.lat.is_finite()
+                    && p.lng.is_finite()
+                    && (-90.0..=90.0).contains(&p.lat)
+                    && (-180.0..=180.0).contains(&p.lng)
+            })
+            .collect();
+        if valid.is_empty() {
+            return None;
+        }
+        // Ignore exact (0, 0) placeholders when real coordinates exist.
+        let non_zero: Vec<&Point> = valid
+            .iter()
+            .copied()
+            .filter(|p| p.lat.abs() > 0.001 || p.lng.abs() > 0.001)
+            .collect();
+        let active = if non_zero.is_empty() {
+            &valid
+        } else {
+            &non_zero
+        };
+        let mut min_lat = f64::INFINITY;
+        let mut max_lat = f64::NEG_INFINITY;
+        let mut min_lng = f64::INFINITY;
+        let mut max_lng = f64::NEG_INFINITY;
+        let mut sum_lat = 0.0;
+        let mut sum_lng = 0.0;
+        for p in active {
+            min_lat = min_lat.min(p.lat);
+            max_lat = max_lat.max(p.lat);
+            min_lng = min_lng.min(p.lng);
+            max_lng = max_lng.max(p.lng);
+            sum_lat += p.lat;
+            sum_lng += p.lng;
+        }
+        let n = active.len() as f64;
+        Some(Self {
+            left: (min_lng - 1.5).max(-180.0),
+            top: (max_lat + 1.0).min(90.0),
+            right: (max_lng + 1.5).min(180.0),
+            bottom: (min_lat - 1.0).max(-90.0),
+            center_lat: sum_lat / n,
+            center_lng: sum_lng / n,
+        })
+    }
+
+    fn viewbox(&self) -> String {
+        format!(
+            "{:.4},{:.4},{:.4},{:.4}",
+            self.left, self.top, self.right, self.bottom
+        )
+    }
+
+    fn contains(&self, lat: f64, lng: f64) -> bool {
+        lat >= self.bottom && lat <= self.top && lng >= self.left && lng <= self.right
+    }
+
+    fn dist_sq(&self, lat: f64, lng: f64) -> f64 {
+        let dlat = lat - self.center_lat;
+        let dlng = (lng - self.center_lng) * self.center_lat.to_radians().cos();
+        dlat * dlat + dlng * dlng
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GeocodeHit {
+    pub lat: f64,
+    pub lng: f64,
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct GeocodeOutcome {
+    pub query: String,
+    pub best: GeocodeHit,
+    pub alternatives: Vec<GeocodeHit>,
+}
+
+impl GeocodeOutcome {
+    pub(crate) fn review_note(&self) -> String {
+        let mut note = format!(
+            "Координаты определены приблизительно по названию «{}» ({}). Проверьте перед сохранением.",
+            self.query, self.best.display_name
+        );
+        if !self.alternatives.is_empty() {
+            let alts: Vec<String> = self
+                .alternatives
+                .iter()
+                .map(|a| format!("{} ({:.6}, {:.6})", a.display_name, a.lat, a.lng))
+                .collect();
+            note.push_str(" Другие варианты: ");
+            note.push_str(&alts.join("; "));
+            note.push('.');
+        }
+        note
+    }
+}
+
+#[derive(Deserialize)]
+struct NominatimItem {
+    lat: String,
+    lon: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    category: String,
+    #[serde(default, rename = "class")]
+    class_name: String,
+    #[serde(default)]
+    importance: f64,
+}
+
+pub(crate) struct Geocoder {
+    base_url: Option<String>,
+    client: reqwest::Client,
+}
+
+impl Geocoder {
+    pub(crate) fn from_env() -> Self {
+        let raw =
+            std::env::var("MAP_GEOCODER_URL").unwrap_or_else(|_| DEFAULT_GEOCODER_URL.to_string());
+        let trimmed = raw.trim();
+        let base_url = if trimmed.is_empty()
+            || trimmed.eq_ignore_ascii_case("off")
+            || trimmed.eq_ignore_ascii_case("none")
+            || trimmed.eq_ignore_ascii_case("disabled")
+        {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+        Self::new(base_url)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn disabled() -> Self {
+        Self::new(None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(base_url: String) -> Self {
+        Self::new(Some(base_url))
+    }
+
+    fn new(base_url: Option<String>) -> Self {
+        let user_agent = format!(
+            "IntaractMapServer/{} (+https://github.com/ABOKADO228/Intaract_map)",
+            env!("CARGO_PKG_VERSION")
+        );
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(user_agent)
+            .build()
+            .expect("Geocoder HTTP client initialization");
+        Self { base_url, client }
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.base_url.is_some()
+    }
+
+    pub(crate) async fn lookup(
+        &self,
+        queries: &[String],
+        region: Option<&MapRegion>,
+    ) -> Option<GeocodeOutcome> {
+        let base = self.base_url.as_deref()?;
+        let url = reqwest::Url::parse(base).ok()?;
+        if url.scheme() != "https"
+            && !(url.scheme() == "http"
+                && matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
+        {
+            return None;
+        }
+        for query in queries {
+            if query.trim().chars().count() < 2 {
+                continue;
+            }
+            if let Some(region) = region
+                && let Some(outcome) = self.query_once(base, query, Some(region), true).await
+            {
+                return Some(outcome);
+            }
+            if let Some(outcome) = self.query_once(base, query, region, false).await {
+                return Some(outcome);
+            }
+        }
+        None
+    }
+
+    async fn query_once(
+        &self,
+        base: &str,
+        query: &str,
+        region: Option<&MapRegion>,
+        bounded: bool,
+    ) -> Option<GeocodeOutcome> {
+        let mut params = vec![
+            ("q", query.to_string()),
+            ("format", "jsonv2".to_string()),
+            ("limit", "5".to_string()),
+            ("accept-language", "ru".to_string()),
+        ];
+        if let Some(r) = region {
+            params.push(("viewbox", r.viewbox()));
+            if bounded {
+                params.push(("bounded", "1".to_string()));
+            }
+        }
+        let response = self.client.get(base).query(&params).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        let body = response.bytes().await.ok()?;
+        if body.len() > 256 * 1024 {
+            return None;
+        }
+        let items: Vec<NominatimItem> = serde_json::from_slice(&body).ok()?;
+        let mut scored: Vec<(i32, f64, GeocodeHit)> = Vec::new();
+        for item in items {
+            let Ok(lat) = item.lat.parse::<f64>() else {
+                continue;
+            };
+            let Ok(lng) = item.lon.parse::<f64>() else {
+                continue;
+            };
+            if !lat.is_finite()
+                || !lng.is_finite()
+                || !(-90.0..=90.0).contains(&lat)
+                || !(-180.0..=180.0).contains(&lng)
+            {
+                continue;
+            }
+            let cat = if item.category.is_empty() {
+                item.class_name.as_str()
+            } else {
+                item.category.as_str()
+            };
+            let is_place = matches!(cat, "place" | "boundary" | "landuse" | "highway");
+            let in_region = region.is_some_and(|r| r.contains(lat, lng));
+            let priority = (if in_region { 4 } else { 0 }) + (if is_place { 2 } else { 0 });
+            let metric = region
+                .map(|r| r.dist_sq(lat, lng))
+                .unwrap_or(-item.importance);
+            let display_name = if item.display_name.trim().is_empty() {
+                query.to_string()
+            } else {
+                shorten_display_name(&item.display_name)
+            };
+            scored.push((
+                priority,
+                metric,
+                GeocodeHit {
+                    lat: round6(lat),
+                    lng: round6(lng),
+                    display_name,
+                },
+            ));
+        }
+        if scored.is_empty() {
+            return None;
+        }
+        scored.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal))
+        });
+        let best = scored[0].2.clone();
+        let mut alternatives = Vec::new();
+        for (_, _, hit) in scored.into_iter().skip(1) {
+            if alternatives.len() >= 2 {
+                break;
+            }
+            // Only list alternatives that are genuinely distinct locations (~> 1 km apart).
+            let far_enough = std::iter::once(&best)
+                .chain(alternatives.iter())
+                .all(|prev| (hit.lat - prev.lat).abs() > 0.01 || (hit.lng - prev.lng).abs() > 0.01);
+            if far_enough {
+                alternatives.push(hit);
+            }
+        }
+        Some(GeocodeOutcome {
+            query: query.to_string(),
+            best,
+            alternatives,
+        })
+    }
+}
+
+fn round6(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
+fn shorten_display_name(raw: &str) -> String {
+    let parts: Vec<&str> = raw
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    if parts.len() <= 4 {
+        parts.join(", ")
+    } else {
+        parts[..4].join(", ")
+    }
+}
+
+fn clean_place_text(raw: &str) -> String {
+    let without_ext = raw
+        .rsplit_once('.')
+        .filter(|(_, ext)| matches!(ext.to_lowercase().as_str(), "car" | "gis" | "las"))
+        .map(|(stem, _)| stem)
+        .unwrap_or(raw);
+    let step = STRIP_BOREHOLE.replace_all(without_ext, " ");
+    let step = STRIP_TRAILING_RUN.replace_all(&step, " ");
+    let step = STRIP_LEADING_NUMS.replace_all(&step, " ");
+    let step = STRIP_DATE.replace_all(&step, " ");
+    let normalized = step.replace(['_', ';', '|'], " ");
+    normalized
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_string()
+}
+
+fn has_letters(s: &str) -> bool {
+    s.chars().filter(|c| c.is_alphabetic()).count() >= 2
+}
+
+pub(crate) fn extract_place_queries(
+    name: Option<&str>,
+    comments: Option<&str>,
+    source_filename: Option<&str>,
+) -> Vec<String> {
+    let mut queries = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |candidate: String| {
+        let trimmed = candidate.trim().to_string();
+        if trimmed.len() <= 160 && has_letters(&trimmed) && seen.insert(trimmed.to_lowercase()) {
+            queries.push(trimmed);
+        }
+    };
+
+    if let Some(name) = name {
+        let full = clean_place_text(name);
+        push(full.clone());
+        // If comma-separated (e.g. "пос. Васкелово, ул. Лесная 5"), also try first segment.
+        if let Some((first, _)) = full.split_once(',') {
+            push(first.trim().to_string());
+        }
+        // If dot-separated filename-like name (e.g. "2048.Копорье.коля.10к.с."), try first alphabetic segment.
+        for seg in name.split(['.', ',']) {
+            let c = clean_place_text(seg);
+            if has_letters(&c) && c.chars().count() >= 3 {
+                push(c);
+                break;
+            }
+        }
+    }
+
+    if let Some(comments) = comments {
+        for caps in COMMENT_PLACE.captures_iter(comments) {
+            if let Some(m) = caps.get(1) {
+                let c = clean_place_text(m.as_str());
+                push(c);
+            }
+        }
+    }
+
+    if let Some(filename) = source_filename {
+        let stem = filename
+            .rsplit_once('.')
+            .map(|(s, _)| s)
+            .unwrap_or(filename);
+        let full = clean_place_text(stem);
+        push(full);
+        for seg in stem.split(['.', '_', '-']) {
+            let c = clean_place_text(seg);
+            if has_letters(&c) && c.chars().count() >= 3 {
+                push(c);
+                break;
+            }
+        }
+    }
+
+    queries.truncate(3);
+    queries
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Router, extract::Query, routing::get};
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    #[test]
+    fn extracts_settlement_names_from_real_borehole_names_and_files() {
+        let q1 = extract_place_queries(
+            Some("пос. Лужки, скв. 007"),
+            None,
+            Some("007_060416_лужки_01п.car"),
+        );
+        assert!(
+            q1.iter().any(|s| s.to_lowercase().contains("лужки")),
+            "{q1:?}"
+        );
+
+        let q2 = extract_place_queries(None, None, Some("007_060416_лужки_01п.car"));
+        assert!(
+            q2.iter()
+                .any(|s| s.eq_ignore_ascii_case("лужки") || s.to_lowercase() == "лужки"),
+            "{q2:?}"
+        );
+
+        let q3 = extract_place_queries(Some("2048.Копорье.коля.10к.с."), None, None);
+        assert!(q3.iter().any(|s| s == "Копорье"), "{q3:?}");
+    }
+
+    #[tokio::test]
+    async fn geocoder_prefers_in_region_hit_and_lists_distinct_alternatives() {
+        let app = Router::new().route(
+            "/search",
+            get(|Query(params): Query<HashMap<String, String>>| async move {
+                assert_eq!(params.get("q").map(String::as_str), Some("Лужки"));
+                axum::Json(json!([
+                    {
+                        "lat": "55.800000",
+                        "lon": "37.600000",
+                        "category": "place",
+                        "display_name": "Лужки, Московская область, Россия",
+                        "importance": 0.9
+                    },
+                    {
+                        "lat": "59.048462",
+                        "lon": "30.104521",
+                        "category": "place",
+                        "display_name": "Лужки, Мшинское, Лужский район, Ленинградская область, Россия",
+                        "importance": 0.4
+                    },
+                    {
+                        "lat": "60.415000",
+                        "lon": "28.912000",
+                        "category": "place",
+                        "display_name": "Лужки, Выборгский район, Ленинградская область, Россия",
+                        "importance": 0.3
+                    }
+                ]))
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let region = MapRegion::from_points(&[Point {
+            id: "1".into(),
+            lat: 59.45,
+            lng: 29.28,
+            name: Some("Рекково".into()),
+            deep: None,
+            filters: None,
+            debit: None,
+            comments: None,
+            color: "#4361ee".into(),
+            file_name: String::new(),
+            file_names: vec![],
+        }])
+        .unwrap();
+
+        let geocoder = Geocoder::for_test(format!("http://{addr}/search"));
+        let outcome = geocoder
+            .lookup(&["Лужки".into()], Some(&region))
+            .await
+            .unwrap();
+        assert_eq!(outcome.best.lat, 59.048462);
+        assert_eq!(outcome.best.lng, 30.104521);
+        assert!(outcome.best.display_name.contains("Лужский район"));
+        assert!(!outcome.alternatives.is_empty());
+        assert!(outcome.review_note().contains("Другие варианты:"));
+
+        task.abort();
+    }
+}

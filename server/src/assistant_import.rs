@@ -337,6 +337,22 @@ pub(crate) async fn preview(
             add_row(&mut plan, path.clone(), p, files, issues)?;
         }
     }
+    let region = if ai.geocoder().is_enabled() {
+        let existing: Vec<Point> = point::Entity::find()
+            .all(&state.db)
+            .await?
+            .into_iter()
+            .map(Point::from)
+            .collect();
+        crate::geocoder::MapRegion::from_points(&existing)
+    } else {
+        None
+    };
+    let mut geocode_cache: std::collections::HashMap<
+        String,
+        Option<crate::geocoder::GeocodeOutcome>,
+    > = std::collections::HashMap::new();
+    let mut geocode_lookups = 0usize;
     for path in entries.keys() {
         if used.contains(path) {
             continue;
@@ -348,10 +364,34 @@ pub(crate) async fn preview(
             }
             let (answer, extracted) =
                 ai_rows(&ai, path, &summary.content, &input, deadline).await?;
-            for p in extracted {
+            for mut p in extracted {
                 let mut issues = vec![];
                 if p["lat"].as_f64().is_none() || p["lng"].as_f64().is_none() {
-                    issues.push(format!("Не найдены полные координаты WGS84. {answer}"));
+                    let mut geocoded = None;
+                    if ai.geocoder().is_enabled() {
+                        let queries = crate::geocoder::extract_place_queries(
+                            p["name"].as_str(),
+                            p["comments"].as_str(),
+                            Some(basename(path)),
+                        );
+                        if let Some(cache_key) = queries.first().map(|s| s.to_lowercase()) {
+                            if let Some(cached) = geocode_cache.get(&cache_key) {
+                                geocoded = cached.clone();
+                            } else if geocode_lookups < 10 {
+                                geocode_lookups += 1;
+                                let outcome = ai.geocoder().lookup(&queries, region.as_ref()).await;
+                                geocode_cache.insert(cache_key, outcome.clone());
+                                geocoded = outcome;
+                            }
+                        }
+                    }
+                    if let Some(outcome) = geocoded {
+                        p["lat"] = json!(outcome.best.lat);
+                        p["lng"] = json!(outcome.best.lng);
+                        issues.push(outcome.review_note());
+                    } else {
+                        issues.push(format!("Не найдены полные координаты WGS84. {answer}"));
+                    }
                 }
                 add_row(&mut plan, path.clone(), p, vec![path.clone()], issues)?;
             }

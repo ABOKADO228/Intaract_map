@@ -690,3 +690,127 @@ async fn extracted_fields_come_only_from_ai_even_when_local_labels_would_disagre
             .is_empty()
     );
 }
+
+#[tokio::test]
+async fn geocoder_fills_missing_coordinates_by_settlement_name_with_explicit_review() {
+    use axum::routing::get;
+    let mut options = ConnectOptions::new("sqlite::memory:");
+    options.max_connections(1).sqlx_logging(false);
+    let db = Database::connect(options).await.unwrap();
+    crate::migrate(&db).await.unwrap();
+
+    let mock = Router::new()
+        .route(
+            "/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                let user: Value = serde_json::from_str(
+                    body["messages"]
+                        .as_array()
+                        .unwrap()
+                        .last()
+                        .unwrap()["content"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+                let content = if user["mode"] == "import" {
+                    json!({
+                        "answer": "Координаты в файле не указаны.",
+                        "points": [{"name": "пос. Лужки, скв. 007", "lat": null, "lng": null, "deep": "45"}]
+                    })
+                } else {
+                    json!({
+                        "answer": "Предлагаю добавить скважину.",
+                        "points": [{"name": "Лужки", "lat": null, "lng": null, "deep": "45"}]
+                    })
+                };
+                Json(json!({"choices":[{"finish_reason":"stop","message":{"content":content.to_string()}}]}))
+            }),
+        )
+        .route(
+            "/search",
+            get(|| async {
+                Json(json!([
+                    {
+                        "lat": "59.048462",
+                        "lon": "30.104521",
+                        "category": "place",
+                        "display_name": "Лужки, Лужский район, Ленинградская область, Россия",
+                        "importance": 0.4
+                    }
+                ]))
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+
+    let app = crate::app::router_with_assistant(
+        AppState {
+            db,
+            token: Some("test-password".into()),
+        },
+        Arc::new(crate::assistant::Assistant::for_test_with_geocoder(
+            format!("http://{addr}"),
+            crate::geocoder::Geocoder::for_test(format!("http://{addr}/search")),
+        )),
+    );
+
+    // Seed one existing point in Leningrad Oblast for region bias.
+    let (s, _) = call(&app, "POST", "/points", point("seed")).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // 1. File import without coords -> geocoded + review warning + requires explicit action.
+    let mut plan = preview(
+        &app,
+        vec![upload(
+            "007_060416_лужки_01п.car",
+            "Участок работ 007_060416_лужки\nГлубина: 45 м".as_bytes(),
+        )],
+    )
+    .await;
+    assert_eq!(plan["rows"][0]["point"]["lat"], 59.048462);
+    assert_eq!(plan["rows"][0]["point"]["lng"], 30.104521);
+    assert_eq!(plan["rows"][0]["action"], "");
+    assert!(
+        plan["rows"][0]["issues"][0]
+            .as_str()
+            .unwrap()
+            .contains("Координаты определены приблизительно")
+    );
+    plan["rows"][0]["action"] = json!("create");
+    let (status, bytes) = call(&app, "POST", "/ai/import/apply", plan).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(value(&bytes)["created"], 1);
+
+    // 2. Chat create mode without coords -> geocoded + review note in answer.
+    let (status, bytes) = call(
+        &app,
+        "POST",
+        "/ai/chat",
+        json!({"prompt": "Добавь скважину в Лужки глубина 45", "mode": "create", "api_key": "test-key", "model": "test-model"}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let chat = value(&bytes);
+    assert_eq!(chat["points"][0]["lat"], 59.048462);
+    assert_eq!(chat["points"][0]["lng"], 30.104521);
+    assert!(
+        chat["answer"]
+            .as_str()
+            .unwrap()
+            .contains("Координаты определены приблизительно")
+    );
+}
