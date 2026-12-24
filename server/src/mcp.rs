@@ -1400,6 +1400,7 @@ async fn build_point_from_args(
         .filter(|s| !s.is_empty())
         .map(normalize_color_strict)
         .transpose()?
+        .or_else(|| color_for_depth(deep.as_deref()).map(str::to_string))
         .unwrap_or_else(|| "#4361ee".into());
 
     let mut geocode_note = None;
@@ -1843,6 +1844,27 @@ fn extract_depth_m(raw: &str) -> Option<f64> {
     } else {
         None
     }
+}
+
+/// Depth-based marker color palette used for AI-created and AI-imported points:
+/// - 0..=50 m: green (#2ed573)
+/// - >50..=80 m (incl. 70–80 m): blue (#4361ee)
+/// - >80..=110 m: purple (#a55eea)
+/// - >110 m: orange (#ffa502)
+pub(crate) fn color_for_depth(deep: Option<&str>) -> Option<&'static str> {
+    let n = deep.and_then(extract_first_number)?;
+    if !(0.0..20_000.0).contains(&n) {
+        return None;
+    }
+    Some(if n <= 50.0 {
+        "#2ed573"
+    } else if n <= 80.0 {
+        "#4361ee"
+    } else if n <= 110.0 {
+        "#a55eea"
+    } else {
+        "#ffa502"
+    })
 }
 
 fn round2(v: f64) -> f64 {

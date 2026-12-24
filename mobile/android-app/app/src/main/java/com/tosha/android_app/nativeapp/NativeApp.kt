@@ -440,7 +440,14 @@ private fun ConnectionFields(state: NativeState, vm: NativeViewModel, onDone: ()
 
 @Composable private fun ImportReview(plan: JSONObject, vm: NativeViewModel, busy: Boolean) {
     val rows = plan.getJSONArray("rows").objects()
-    Text("Проверьте импорт · ${rows.size}", style = MaterialTheme.typography.titleMedium)
+    val pendingCount = rows.count { it.optString("action") !in listOf("create", "update", "attach", "skip") }
+    val approved = importPlanProblem(plan) == null
+    Text("Проверьте импорт · ${rows.size}" + if (pendingCount > 0) " · нужен выбор: $pendingCount" else "", style = MaterialTheme.typography.titleMedium)
+    if (!approved) {
+        OutlinedButton(onClick = { vm.updateImport(acceptAllImportRows(plan)) }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+            Text(if (pendingCount > 0) "Согласиться со всеми ($pendingCount)" else "Согласиться со всеми")
+        }
+    }
     plan.optJSONArray("warnings")?.let { warnings -> for (i in 0 until warnings.length()) Text(warnings.getString(i), style = MaterialTheme.typography.bodySmall) }
     for ((index, row) in rows.withIndex()) {
         var expanded by rememberSaveable(plan.optString("id"), index) { mutableStateOf(false) }
@@ -490,7 +497,6 @@ private fun ConnectionFields(state: NativeState, vm: NativeViewModel, onDone: ()
             }
         } }
     }
-    val approved = importPlanProblem(plan) == null
     Button(onClick = vm::applyImport, enabled = !busy && approved, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить импорт") }
     OutlinedButton(onClick = vm::reviewImport, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Проверить дубли") }
     TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("Отменить импорт") }

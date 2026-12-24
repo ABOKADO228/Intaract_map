@@ -61,6 +61,66 @@ internal fun importPlanProblem(plan: JSONObject): String? {
     }
     return null
 }
+
+private fun hasValidCoords(point: JSONObject?): Boolean {
+    if (point == null) return false
+    if (point.opt("lat") !is Number || point.opt("lng") !is Number) return false
+    val lat = point.optDouble("lat")
+    val lng = point.optDouble("lng")
+    return lat.isFinite() && lng.isFinite() && lat in -90.0..90.0 && lng in -180.0..180.0
+}
+
+internal fun acceptAllImportRows(plan: JSONObject): JSONObject {
+    val next = plan.copyJson()
+    val rows = next.optJSONArray("rows")?.objects().orEmpty()
+    for ((index, row) in rows.withIndex()) {
+        val hasCoords = hasValidCoords(row.optJSONObject("point"))
+        val matches = row.optJSONArray("matches")?.objects().orEmpty().filter { it.optString("id").isNotBlank() }
+        val matchId = matches.firstOrNull()?.optString("id").orEmpty()
+        val prevArray = row.optJSONArray("previous") ?: JSONArray()
+        val prevKeys = (0 until prevArray.length()).map { prevArray.optString(it) }
+        val prevId = prevKeys.firstOrNull { key ->
+            key.startsWith("row:") && key.substringAfter(':').toIntOrNull()?.let { t ->
+                t in 0 until index && rows[t].optString("action") != "skip"
+            } == true
+        }.orEmpty()
+        val hasFiles = (row.optJSONArray("files")?.length() ?: 0) > 0
+        val action = row.optString("action")
+        if (action !in listOf("skip", "create", "update", "attach")) {
+            when {
+                matchId.isNotBlank() -> {
+                    if (hasFiles) row.put("action", "attach").put("target", matchId)
+                    else if (hasCoords) row.put("action", "update").put("target", matchId)
+                    else row.put("action", "skip").put("target", "")
+                }
+                prevId.isNotBlank() -> {
+                    if (hasFiles) row.put("action", "attach").put("target", prevId)
+                    else if (hasCoords) row.put("action", "create").put("target", "")
+                    else row.put("action", "skip").put("target", "")
+                }
+                hasCoords -> row.put("action", "create").put("target", "")
+                else -> row.put("action", "skip").put("target", "")
+            }
+        } else if (action in listOf("update", "attach")) {
+            val targetId = row.optString("target")
+            val validTarget = if (targetId.startsWith("row:")) {
+                val t = targetId.substringAfter(':').toIntOrNull()
+                t != null && t in 0 until index && rows[t].optString("action") != "skip" && targetId in prevKeys
+            } else {
+                targetId.isNotBlank() && matches.any { it.optString("id") == targetId }
+            }
+            if (!validTarget) {
+                val fallback = matchId.ifBlank { prevId }
+                if (fallback.isNotBlank() && (action == "attach" || hasCoords)) row.put("target", fallback)
+                else if (hasCoords) row.put("action", "create").put("target", "")
+                else row.put("action", "skip").put("target", "")
+            }
+        } else if (action == "create" && !hasCoords) {
+            row.put("action", "skip").put("target", "")
+        }
+    }
+    return next
+}
 internal fun JSONObject.nullableObject(key: String) = opt(key).let { if (it is JSONObject) it else null }
 
 /** Same durable change/receipt format as the web and desktop clients. */

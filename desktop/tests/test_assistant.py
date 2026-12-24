@@ -467,6 +467,43 @@ class AssistantTest(unittest.TestCase):
         self.assertIsNotNone(assistant_color)
         self.assertNotEqual(user_color, assistant_color)
 
+    def test_import_review_accept_all_resolves_pending_rows_and_enables_apply(self):
+        from assistant_import_review import import_problem
+        plan = {
+            "id": "bulk-accept",
+            "warnings": [],
+            "files": {
+                "f1": {"name": "a.car", "data": "MQ=="},
+                "f2": {"name": "b.car", "data": "Mg=="},
+                "f3": {"name": "c.car", "data": "Mw=="},
+                "f4": {"name": "d.car", "data": "NA=="},
+            },
+            "file_versions": {},
+            "rows": [
+                # 1. Geocoded point with valid coords, undecided -> create
+                {"source": "a.car", "point": {"name": "СНТ Нева", "lat": 59.4, "lng": 30.1}, "files": ["f1"], "issues": ["Координаты определены приблизительно"], "matches": [], "previous": [], "action": "", "target": ""},
+                # 2. Ambiguous matches with attachment, undecided -> attach to first match
+                {"source": "b.car", "point": {"name": "Лужки", "lat": 59.05, "lng": 30.1}, "files": ["f2"], "issues": [], "matches": [{"id": "m1", "name": "Лужки 1", "lat": 59.05, "lng": 30.1, "fileNames": []}, {"id": "m2", "name": "Лужки 2", "lat": 59.05, "lng": 30.1, "fileNames": []}], "previous": [], "action": "", "target": ""},
+                # 3. Duplicate of row 0 in same batch -> attach to row:0
+                {"source": "c.car", "point": {"name": "СНТ Нева", "lat": 59.4, "lng": 30.1}, "files": ["f3"], "issues": [], "matches": [], "previous": ["row:0"], "action": "", "target": ""},
+                # 4. Missing coordinates and no matches -> skip
+                {"source": "d.car", "point": {"name": "Неизвестно", "lat": None, "lng": None}, "files": ["f4"], "issues": ["Не найдены координаты"], "matches": [], "previous": [], "action": "", "target": ""},
+            ],
+        }
+        review = self.dialog.import_review
+        review.show_plan(plan)
+        self.assertFalse(review.apply.isEnabled())
+        self.assertFalse(review.accept_all.isHidden())
+        self.assertIn("4", review.accept_all.text())
+
+        review.accept_all.click()
+        self.assertEqual(import_problem(review.plan), "")
+        self.assertTrue(review.apply.isEnabled())
+        self.assertTrue(review.accept_all.isHidden())
+        self.assertEqual([r["action"] for r in review.plan["rows"]], ["create", "attach", "attach", "skip"])
+        self.assertEqual(review.plan["rows"][1]["target"], "m1")
+        self.assertEqual(review.plan["rows"][2]["target"], "row:0")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,8 @@ const MCP_SYSTEM: &str = "Ты помощник интерактивной ка�
 4. ВСЕГДА вызывай show_points с точными ID найденных точек, когда пользователь просит показать, найти на карте, выделить, приблизить или подсветить точки.\n\
 5. Чтобы узнать координаты населённого пункта, вызывай geocode_place.\n\
 6. В режиме create для добавления, редактирования, перекрашивания и удаления точек используй propose_create_point, propose_update_point, propose_recolor_points, propose_delete_point. Перед изменением или удалением существующей точки сначала найди её точный point_id через search_points/list_points. Никогда не выдумывай координаты: если задан только посёлок, не указывай lat/lng (или найди их через geocode_place). Все изменения — это предложения до подтверждения пользователем: никогда не утверждай, что они уже сохранены в базе.\n\
-7. В режиме analyze изменения запрещены — только просмотр, поиск, анализ, чтение вложений и show_points.";
+7. Цвета точек по глубине (если пользователь не указал другой цвет явно): 0–50 м → зелёный (#2ed573), 50–80 м (в т.ч. 70–80 м) → синий (#4361ee), 80–110 м → фиолетовый (#a55eea), 110+ м → оранжевый (#ffa502).\n\
+8. В режиме analyze изменения запрещены — только просмотр, поиск, анализ, чтение вложений и show_points.";
 
 pub(crate) struct Assistant {
     model: String,
@@ -801,14 +802,22 @@ fn parse_reply(text: &str, mode: &str) -> Result<ChatReply> {
             .ok()
             .flatten()
             .ok_or_else(|| upstream("ИИ предложил недопустимые координаты."))?;
+        let deep =
+            parse_optional_text(obj.get("deep")).map_err(|_| upstream("Некорректная точка ИИ."))?;
+        let color = parse_optional_text(obj.get("color"))
+            .ok()
+            .flatten()
+            .or_else(|| crate::mcp::color_for_depth(deep.as_deref()).map(str::to_string))
+            .unwrap_or_else(|| "#4361ee".into());
         let mut point: Point = serde_json::from_value(json!({
             "lat": lat,
             "lng": lng,
             "name": parse_optional_text(obj.get("name")).map_err(|_| upstream("Некорректная точка ИИ."))?,
-            "deep": parse_optional_text(obj.get("deep")).map_err(|_| upstream("Некорректная точка ИИ."))?,
+            "deep": deep,
             "filters": parse_optional_text(obj.get("filters")).map_err(|_| upstream("Некорректная точка ИИ."))?,
             "debit": parse_optional_text(obj.get("debit")).map_err(|_| upstream("Некорректная точка ИИ."))?,
             "comments": parse_optional_text(obj.get("comments")).map_err(|_| upstream("Некорректная точка ИИ."))?,
+            "color": color,
         }))
         .map_err(|_| upstream("Некорректная точка ИИ."))?;
         point
@@ -897,6 +906,11 @@ async fn parse_and_geocode_chat_reply(
         let (Some(lat), Some(lng)) = (lat, lng) else {
             continue;
         };
+        let color = parse_optional_text(obj.get("color"))
+            .ok()
+            .flatten()
+            .or_else(|| crate::mcp::color_for_depth(deep.as_deref()).map(str::to_string))
+            .unwrap_or_else(|| "#4361ee".into());
         let mut point: Point = serde_json::from_value(json!({
             "lat": lat,
             "lng": lng,
@@ -905,6 +919,7 @@ async fn parse_and_geocode_chat_reply(
             "filters": filters,
             "debit": debit,
             "comments": comments,
+            "color": color,
         }))
         .map_err(|_| upstream("Некорректная точка ИИ."))?;
         point
@@ -1398,5 +1413,37 @@ mod tests {
         .0;
         assert_eq!(fallback_reply.answer, "Фоллбэк сработал");
         task.abort();
+    }
+
+    #[test]
+    fn depth_based_color_mapping_matches_requested_ranges() {
+        assert_eq!(crate::mcp::color_for_depth(Some("0")), Some("#2ed573"));
+        assert_eq!(
+            crate::mcp::color_for_depth(Some("37.06 м (по замеру)")),
+            Some("#2ed573")
+        );
+        assert_eq!(crate::mcp::color_for_depth(Some("50 м")), Some("#2ed573"));
+        assert_eq!(crate::mcp::color_for_depth(Some("75 м")), Some("#4361ee"));
+        assert_eq!(crate::mcp::color_for_depth(Some("80")), Some("#4361ee"));
+        assert_eq!(crate::mcp::color_for_depth(Some("85 м")), Some("#a55eea"));
+        assert_eq!(crate::mcp::color_for_depth(Some("110")), Some("#a55eea"));
+        assert_eq!(
+            crate::mcp::color_for_depth(Some("115,5 м")),
+            Some("#ffa502")
+        );
+        assert_eq!(crate::mcp::color_for_depth(None), None);
+        let reply = parse_reply(
+            r#"{"answer":"ok","points":[{"lat":59.9,"lng":30.3,"deep":"45 м"},{"lat":59.9,"lng":30.3,"deep":"75 м"},{"lat":59.9,"lng":30.3,"deep":"95 м"},{"lat":59.9,"lng":30.3,"deep":"140 м"}]}"#,
+            "create",
+        )
+        .unwrap();
+        assert_eq!(
+            reply
+                .points
+                .iter()
+                .map(|p| p.color.as_str())
+                .collect::<Vec<_>>(),
+            vec!["#2ed573", "#4361ee", "#a55eea", "#ffa502"]
+        );
     }
 }

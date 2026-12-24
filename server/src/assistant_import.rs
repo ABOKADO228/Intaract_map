@@ -520,6 +520,14 @@ pub(crate) async fn preview(
                         issues.push(format!("Не найдены полные координаты WGS84. {answer}"));
                     }
                 }
+                if p.get("color")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .is_none_or(str::is_empty)
+                    && let Some(depth_color) = crate::mcp::color_for_depth(p["deep"].as_str())
+                {
+                    p["color"] = json!(depth_color);
+                }
                 add_row(&mut plan, path.clone(), p, vec![path.clone()], issues)?;
             }
             used.insert(path.clone());
@@ -910,7 +918,20 @@ pub(crate) async fn apply(
         let mut p: Point = if row.action == "attach" {
             target.clone().unwrap()
         } else {
-            serde_json::from_value(row.point.clone()).map_err(|_| bad("Укажите название и числовые координаты WGS84 для каждой создаваемой/обновляемой точки."))?
+            let mut pt: Point = serde_json::from_value(row.point.clone()).map_err(|_| bad("Укажите название и числовые координаты WGS84 для каждой создаваемой/обновляемой точки."))?;
+            let is_car_import = suffix(&row.source) == "car";
+            let explicit_color = row
+                .point
+                .get("color")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if (is_car_import || explicit_color.is_none())
+                && let Some(depth_color) = crate::mcp::color_for_depth(pt.deep.as_deref())
+            {
+                pt.color = depth_color.into();
+            }
+            pt
         };
         if let Some(target) = &target {
             p.id = target.id.clone();

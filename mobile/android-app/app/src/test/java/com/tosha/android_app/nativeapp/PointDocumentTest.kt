@@ -20,6 +20,20 @@ class PointDocumentTest {
         second.put("target", "existing").put("matches", JSONArray().put(point("existing")))
         assertNull(importPlanProblem(plan))
     }
+    @Test fun acceptAllImportRowsResolvesUndecidedRowsSafely() {
+        val r0 = JSONObject().put("action", "").put("point", point("r0")).put("files", JSONArray().put("f0"))
+        val r1 = JSONObject().put("action", "").put("point", point("r1")).put("files", JSONArray().put("f1")).put("matches", JSONArray().put(point("m1")))
+        val r2 = JSONObject().put("action", "").put("point", point("r2")).put("files", JSONArray().put("f2")).put("previous", JSONArray().put("row:0"))
+        val r3 = JSONObject().put("action", "").put("point", JSONObject().put("name", "NoCoords")).put("files", JSONArray().put("f3"))
+        val plan = JSONObject().put("rows", JSONArray().put(r0).put(r1).put(r2).put(r3))
+        assertNotNull(importPlanProblem(plan))
+        val accepted = acceptAllImportRows(plan)
+        assertNull(importPlanProblem(accepted))
+        val out = accepted.getJSONArray("rows").objects()
+        assertEquals(listOf("create", "attach", "attach", "skip"), out.map { it.getString("action") })
+        assertEquals("m1", out[1].getString("target"))
+        assertEquals("row:0", out[2].getString("target"))
+    }
     private fun point(id: String = "p", name: String = "Field") = JSONObject().put("id", id).put("lat", 59.93).put("lng", 30.34).put("name", name)
     private fun reply(status: String, current: JSONObject?) = JSONObject().put("status", status).put("current", current ?: JSONObject.NULL)
 

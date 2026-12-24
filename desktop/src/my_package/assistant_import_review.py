@@ -43,6 +43,84 @@ def import_problem(plan):
     return ""
 
 
+def _has_valid_coords(point):
+    for field, limit in (("lat", 90), ("lng", 180)):
+        number = (point or {}).get(field)
+        if isinstance(number, bool) or not isinstance(number, (int, float)) or not math.isfinite(number) or abs(number) > limit:
+            return False
+    return True
+
+
+def accept_all_rows(plan):
+    """Fill sensible defaults for every undecided import row without overwriting manual choices."""
+    rows = (plan or {}).get("rows") or []
+    resolved = 0
+    for index, row in enumerate(rows):
+        has_coords = _has_valid_coords(row.get("point"))
+        matches = [m for m in (row.get("matches") or []) if isinstance(m, dict) and m.get("id")]
+        match_id = matches[0]["id"] if matches else ""
+        prev_id = ""
+        for key in (row.get("previous") or []):
+            if isinstance(key, str) and key.startswith("row:"):
+                try:
+                    t = int(key[4:])
+                except ValueError:
+                    continue
+                if 0 <= t < index and rows[t].get("action") != "skip":
+                    prev_id = key
+                    break
+        has_files = bool(row.get("files"))
+        action = row.get("action") or ""
+        if action not in {"skip", "create", "update", "attach"}:
+            if match_id:
+                if has_files:
+                    row["action"], row["target"] = "attach", match_id
+                elif has_coords:
+                    row["action"], row["target"] = "update", match_id
+                else:
+                    row["action"], row["target"] = "skip", ""
+            elif prev_id:
+                if has_files:
+                    row["action"], row["target"] = "attach", prev_id
+                elif has_coords:
+                    row["action"], row["target"] = "create", ""
+                else:
+                    row["action"], row["target"] = "skip", ""
+            elif has_coords:
+                row["action"], row["target"] = "create", ""
+            else:
+                row["action"], row["target"] = "skip", ""
+            resolved += 1
+        elif action in {"update", "attach"}:
+            target_id = row.get("target") or ""
+            valid_target = False
+            if target_id.startswith("row:"):
+                try:
+                    t = int(target_id[4:])
+                    valid_target = (
+                        0 <= t < index
+                        and rows[t].get("action") != "skip"
+                        and target_id in (row.get("previous") or [])
+                    )
+                except ValueError:
+                    valid_target = False
+            elif target_id:
+                valid_target = any(m["id"] == target_id for m in matches)
+            if not valid_target:
+                fallback = match_id or prev_id
+                if fallback and (action == "attach" or has_coords):
+                    row["target"] = fallback
+                elif has_coords:
+                    row["action"], row["target"] = "create", ""
+                else:
+                    row["action"], row["target"] = "skip", ""
+                resolved += 1
+        elif action == "create" and not has_coords:
+            row["action"], row["target"] = "skip", ""
+            resolved += 1
+    return resolved
+
+
 def import_summary(result):
     created = int(result.get("created", 0))
     updated = int(result.get("updated", 0))
@@ -70,9 +148,15 @@ class ImportReview(QFrame):
         self.root = QVBoxLayout(self)
         self.root.setContentsMargins(0, 0, 0, 0)
         self.root.setSpacing(8)
+        top_bar = QHBoxLayout()
         self.counts = QLabel()
         self.counts.setWordWrap(True)
-        self.root.addWidget(self.counts)
+        top_bar.addWidget(self.counts, 1)
+        self.accept_all = QPushButton("Согласиться со всеми")
+        self.accept_all.clicked.connect(self.accept_all_pending)
+        self.accept_all.hide()
+        top_bar.addWidget(self.accept_all)
+        self.root.addLayout(top_bar)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -218,6 +302,26 @@ class ImportReview(QFrame):
         self.plan["rows"][index]["target"] = self.targets[index].currentData()
         self.validate()
 
+    def accept_all_pending(self):
+        if not self.plan:
+            return
+        if not accept_all_rows(self.plan):
+            return
+        for index, row in enumerate(self.plan["rows"]):
+            action_box = self.actions[index]
+            target_box = self.targets[index]
+            action_box.blockSignals(True)
+            target_box.blockSignals(True)
+            action_box.setCurrentIndex(max(0, action_box.findData(row.get("action") or "")))
+            target_box.setCurrentIndex(max(0, target_box.findData(row.get("target") or "")))
+            action_box.blockSignals(False)
+            target_box.blockSignals(False)
+            action = row.get("action") or ""
+            target_box.setEnabled(action in {"attach", "update"})
+            for edit in self.fields[index].values():
+                edit.setEnabled(action not in {"skip", "attach"})
+        self.validate()
+
     def validate(self):
         # During construction later row controls have not been created yet.
         rows = (self.plan or {}).get("rows") or []
@@ -231,6 +335,8 @@ class ImportReview(QFrame):
             parts.append(f"нужен выбор: {c_pending}")
         self.counts.setText(" · ".join(parts))
         message = import_problem(self.plan)
+        self.accept_all.setText(f"Согласиться со всеми ({c_pending})" if c_pending else "Согласиться со всеми")
+        self.accept_all.setVisible(bool(message))
         self.problem.setText(message)
         self.problem.setVisible(bool(message))
         self.apply.setEnabled(not message)
