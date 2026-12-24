@@ -359,6 +359,46 @@ class AssistantTest(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs["timeout"], (5, 90))
         self.assertEqual(request.call_args.kwargs["headers"], {"Authorization": "Basic bWFwOm1hcC10b2tlbg=="})
 
+    def test_folder_selection_collects_car_recursively_accumulates_and_batches_large_sets(self):
+        root = Path(self.temp.name) / "car_folders"
+        (root / "a" / "nested").mkdir(parents=True)
+        (root / "b").mkdir(parents=True)
+        f1 = root / "a" / "one.car"
+        f2 = root / "a" / "nested" / "two.CAR"
+        f3 = root / "a" / "ignore.txt"
+        f4 = root / "b" / "three.car"
+        for f in (f1, f2, f3, f4):
+            f.write_bytes(b"data")
+
+        dialog = self.dialog
+        with patch("assistant_dialog.QFileDialog.getExistingDirectory", return_value=str(root / "a")):
+            dialog.choose_folder()
+        self.assertEqual(len(dialog.attachment_paths), 2)
+        with patch("assistant_dialog.QFileDialog.getExistingDirectory", return_value=str(root / "b")):
+            dialog.choose_folder()
+        self.assertEqual(len(dialog.attachment_paths), 3)
+        # Adding an already-present file does not duplicate it.
+        dialog.add_attachments([str(f1)])
+        self.assertEqual(len(dialog.attachment_paths), 3)
+
+        # More than 40 files splits into sequential batches.
+        many_dir = Path(self.temp.name) / "many_cars"
+        many_dir.mkdir()
+        many = []
+        for i in range(45):
+            p = many_dir / f"well_{i:02d}.car"
+            p.write_bytes(b"x")
+            many.append(str(p))
+        batches = dialog._prepare_import_batches(many)
+        self.assertEqual([len(b) for b in batches], [40, 5])
+
+        from assistant_import_review import import_summary
+        summary = import_summary({"total": 5, "created": 2, "updated": 1, "attached": 1, "updated_points": 2, "skipped": 1})
+        self.assertIn("Создано: 2", summary)
+        self.assertIn("Обновлено: 2", summary)
+        self.assertIn("прикреплено .car: 1", summary)
+        self.assertIn("Пропущено: 1", summary)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,7 +32,7 @@ internal class NativeApi(server: String, private val password: String) {
         }
         val c = URL(base + path).openConnection() as HttpURLConnection
         c.instanceFollowRedirects = false
-        c.connectTimeout = 8000; c.readTimeout = if (path == "/health" || path.startsWith("/auth/")) 10000 else 180000
+        c.connectTimeout = 8000; c.readTimeout = if (path == "/health" || path.startsWith("/auth/")) 10000 else if (path.startsWith("/ai/import/")) 300000 else 180000
         c.setRequestProperty("Authorization", credentials)
         c.setRequestProperty("User-Agent", "IntaractMap/2.0 (+https://github.com/ABOKADO228/Intaract_map)")
         c.setRequestProperty("Content-Type", "application/json; charset=utf-8")

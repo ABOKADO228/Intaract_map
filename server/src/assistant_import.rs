@@ -200,7 +200,7 @@ pub(crate) async fn preview(
     Extension(ai): Extension<Arc<crate::assistant::Assistant>>,
     Json(input): Json<PreviewInput>,
 ) -> Result<Json<Plan>> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60);
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(240);
     if input.prompt.len() > 16000 {
         return Err(bad("Уточнение до 16000 байт."));
     }
@@ -332,33 +332,150 @@ pub(crate) async fn preview(
             add_row(&mut plan, path.clone(), p, files, issues)?;
         }
     }
+    let existing_points: Vec<Point> = point::Entity::find()
+        .all(&state.db)
+        .await?
+        .into_iter()
+        .map(Point::from)
+        .collect();
+    let stored_files: Vec<(String, String)> = file::Entity::find()
+        .select_only()
+        .columns([file::Column::Name, file::Column::Sha256])
+        .into_tuple()
+        .all(&state.db)
+        .await?;
+    let name_to_sha: std::collections::HashMap<&str, &str> = stored_files
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let mut sha_to_attached_point: std::collections::HashMap<String, Point> =
+        std::collections::HashMap::new();
+    for p in &existing_points {
+        for fname in &p.file_names {
+            if let Some(sha) = name_to_sha.get(fname.as_str()) {
+                sha_to_attached_point
+                    .entry((*sha).to_string())
+                    .or_insert_with(|| p.clone());
+            }
+        }
+    }
     let region = if ai.geocoder().is_enabled() {
-        let existing: Vec<Point> = point::Entity::find()
-            .all(&state.db)
-            .await?
-            .into_iter()
-            .map(Point::from)
-            .collect();
-        crate::geocoder::MapRegion::from_points(&existing)
+        crate::geocoder::MapRegion::from_points(&existing_points)
     } else {
         None
     };
-    let mut geocode_cache: std::collections::HashMap<
-        String,
-        Option<crate::geocoder::GeocodeOutcome>,
-    > = std::collections::HashMap::new();
-    let mut geocode_lookups = 0usize;
+
+    // Separate already-attached or duplicate CAR files from new ones before calling AI.
+    let mut seen_car_hashes: HashSet<String> = HashSet::new();
+    let mut car_paths_for_ai: Vec<String> = Vec::new();
+    let mut pre_skipped: BTreeMap<String, (Value, String)> = BTreeMap::new();
+
     for path in entries.keys() {
         if used.contains(path) {
             continue;
         }
         if suffix(path) == "car" {
-            let summary = &summaries[path];
-            for warning in &summary.warnings {
-                plan.warnings.push(format!("{}: {warning}", basename(path)));
+            let car_sha = digest(&entries[path]);
+            if let Some(existing_point) = sha_to_attached_point.get(&car_sha) {
+                let label = existing_point
+                    .name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&existing_point.id);
+                pre_skipped.insert(
+                    path.clone(),
+                    (
+                        json!(existing_point),
+                        format!("Этот .car уже прикреплён к точке «{label}» — будет пропущен."),
+                    ),
+                );
+            } else if !seen_car_hashes.insert(car_sha) {
+                pre_skipped.insert(
+                    path.clone(),
+                    (
+                        json!({"name": basename(path), "lat": null, "lng": null}),
+                        "Дубликат этого же .car внутри импорта — будет пропущен.".into(),
+                    ),
+                );
+            } else {
+                car_paths_for_ai.push(path.clone());
             }
-            let (answer, extracted) =
-                ai_rows(&ai, path, &summary.content, &input, deadline).await?;
+        } else if !matches!(suffix(path).as_str(), "gddf" | "db")
+            && basename(path) != "manifest.json"
+        {
+            plan.warnings.push(format!("Не обработан файл: {path}. Поддерживаются CAR, GDDF и архивы ZIP/RAR/7Z с ними или data.db + files/."));
+        }
+    }
+
+    // Parse new CAR files with bounded concurrency (up to 4 parallel AI requests).
+    let semaphore = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut join_set = tokio::task::JoinSet::new();
+    for path in &car_paths_for_ai {
+        let summary = &summaries[path];
+        for warning in &summary.warnings {
+            plan.warnings.push(format!("{}: {warning}", basename(path)));
+        }
+        let permit = semaphore
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| bad("Внутренняя ошибка планировщика импорта."))?;
+        let ai_cloned = ai.clone();
+        let path_cloned = path.clone();
+        let content_cloned = summary.content.clone();
+        let prompt_cloned = input.prompt.clone();
+        let api_key_cloned = input.api_key.clone();
+        let model_cloned = input.model.clone();
+        join_set.spawn(async move {
+            let _permit = permit;
+            let mini_input = PreviewInput {
+                files: vec![],
+                prompt: prompt_cloned,
+                api_key: api_key_cloned,
+                model: model_cloned,
+            };
+            let res = ai_rows(
+                &ai_cloned,
+                &path_cloned,
+                &content_cloned,
+                &mini_input,
+                deadline,
+            )
+            .await;
+            (path_cloned, res)
+        });
+    }
+    let mut ai_results: BTreeMap<String, (String, Vec<Value>)> = BTreeMap::new();
+    while let Some(joined) = join_set.join_next().await {
+        let (path, res) = joined.map_err(|_| bad("Сбой при параллельном разборе файлов ИИ."))?;
+        ai_results.insert(path, res?);
+    }
+
+    let mut geocode_cache: std::collections::HashMap<
+        String,
+        Option<crate::geocoder::GeocodeOutcome>,
+    > = std::collections::HashMap::new();
+    let mut geocode_lookups = 0usize;
+
+    for path in entries.keys() {
+        if used.contains(path) || suffix(path) != "car" {
+            continue;
+        }
+        if let Some((point_val, reason)) = pre_skipped.remove(path) {
+            add_row(
+                &mut plan,
+                path.clone(),
+                point_val,
+                vec![path.clone()],
+                vec![reason],
+            )?;
+            if let Some(last) = plan.rows.last_mut() {
+                last.action = "skip".into();
+            }
+            used.insert(path.clone());
+            continue;
+        }
+        if let Some((answer, extracted)) = ai_results.remove(path) {
             for mut p in extracted {
                 let mut issues = vec![];
                 if p["lat"].as_f64().is_none() || p["lng"].as_f64().is_none() {
@@ -372,7 +489,7 @@ pub(crate) async fn preview(
                         if let Some(cache_key) = queries.first().map(|s| s.to_lowercase()) {
                             if let Some(cached) = geocode_cache.get(&cache_key) {
                                 geocoded = cached.clone();
-                            } else if geocode_lookups < 10 {
+                            } else if geocode_lookups < 50 {
                                 geocode_lookups += 1;
                                 let outcome = ai.geocoder().lookup(&queries, region.as_ref()).await;
                                 geocode_cache.insert(cache_key, outcome.clone());
@@ -391,10 +508,6 @@ pub(crate) async fn preview(
                 add_row(&mut plan, path.clone(), p, vec![path.clone()], issues)?;
             }
             used.insert(path.clone());
-        } else if !matches!(suffix(path).as_str(), "gddf" | "db")
-            && basename(path) != "manifest.json"
-        {
-            plan.warnings.push(format!("Не обработан файл: {path}. Поддерживаются CAR, GDDF и архивы ZIP/RAR/7Z с ними или data.db + files/."));
         }
     }
     if plan.rows.is_empty() {
@@ -441,16 +554,24 @@ async fn annotate(
             .or_default()
             .insert(digest(&entries[key]));
     }
-    let mut previous: Vec<(String, Value, Vec<String>)> = vec![];
+    let stored_sha_by_name: std::collections::HashMap<&str, &str> = stored_files
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let mut previous: Vec<(String, Value, Vec<String>, String)> = vec![];
     for (index, row) in plan.rows.iter_mut().enumerate() {
         row.target.clear();
         if row.action != "skip" {
             row.action.clear();
         }
-        row.issues.retain(|s| !s.starts_with("Имя вложения"));
-        if serde_json::from_value::<Point>(row.point.clone())
-            .is_ok_and(|mut p| p.normalize().is_ok())
-        {
+        row.issues.retain(|s| {
+            !s.starts_with("Имя вложения")
+                && !s.starts_with("Точка «")
+                && !s.starts_with("Повтор точки в этом импорте")
+        });
+        let valid_point = serde_json::from_value::<Point>(row.point.clone())
+            .is_ok_and(|mut p| p.normalize().is_ok());
+        if valid_point {
             row.issues.retain(|s| {
                 !s.starts_with("Не найдены")
                     && !s.starts_with("В файле несколько")
@@ -473,7 +594,10 @@ async fn annotate(
             .collect();
         row.previous = previous
             .iter()
-            .filter(|(_, p, files)| {
+            .filter(|(_, p, files, prev_action)| {
+                if prev_action == "skip" {
+                    return false;
+                }
                 let same_name = row.point["name"].as_str().is_some_and(|s| {
                     !s.trim().is_empty()
                         && p["name"]
@@ -494,7 +618,7 @@ async fn annotate(
                         .iter()
                         .any(|key| hashes.contains(&digest(&entries[key])))
             })
-            .map(|(id, _, _)| id.clone())
+            .map(|(id, _, _, _)| id.clone())
             .collect();
         for key in &row.files {
             let upload = &plan.files[key];
@@ -512,15 +636,80 @@ async fn annotate(
             }
             plan.file_versions.insert(upload.name.clone(), version);
         }
-        if row.action != "skip"
-            && row.issues.is_empty()
-            && row.matches.is_empty()
-            && row.previous.is_empty()
-        {
-            row.action = "create".into();
+
+        // Smart CAR duplicate handling:
+        // - If this .car (by SHA-256) is already attached to a matching point (or identical to an earlier row's file) -> skip.
+        // - Else if there is a single unambiguous matching point without this .car -> attach.
+        // - Else if new point with valid WGS84 coordinates -> create.
+        if row.action != "skip" {
+            let already_attached = !hashes.is_empty()
+                && row.matches.iter().any(|m| {
+                    let attached_hashes: HashSet<&str> = m
+                        .file_names
+                        .iter()
+                        .filter_map(|fn_name| stored_sha_by_name.get(fn_name.as_str()).copied())
+                        .collect();
+                    hashes.iter().all(|h| attached_hashes.contains(h.as_str()))
+                });
+            let duplicate_in_batch = !hashes.is_empty()
+                && previous.iter().any(|(prev_id, _, prev_files, _)| {
+                    row.previous.contains(prev_id)
+                        && hashes
+                            .iter()
+                            .all(|h| prev_files.iter().any(|pf| digest(&entries[pf]) == *h))
+                });
+            if already_attached {
+                row.action = "skip".into();
+                if !row.issues.iter().any(|s| s.contains("уже прикреплён")) {
+                    row.issues
+                        .push("Этот .car уже прикреплён к точке — будет пропущен.".into());
+                }
+            } else if duplicate_in_batch {
+                row.action = "skip".into();
+                if !row
+                    .issues
+                    .iter()
+                    .any(|s| s.contains("Дубликат этого же .car"))
+                {
+                    row.issues
+                        .push("Дубликат этого же .car внутри импорта — будет пропущен.".into());
+                }
+            } else if row.matches.len() == 1 && row.previous.is_empty() && !row.files.is_empty() {
+                let target = &row.matches[0];
+                let label = target
+                    .name
+                    .as_deref()
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or(&target.id);
+                row.action = "attach".into();
+                row.target = target.id.clone();
+                row.issues.push(format!(
+                    "Точка «{label}» уже есть, файл ещё не прикреплён — будет прикреплён к ней."
+                ));
+            } else if row.matches.is_empty() && row.previous.len() == 1 && !row.files.is_empty() {
+                row.action = "attach".into();
+                row.target = row.previous[0].clone();
+                row.issues.push(
+                    "Повтор точки в этом импорте — файл будет прикреплён к первой записи.".into(),
+                );
+            } else if row.matches.is_empty()
+                && row.previous.is_empty()
+                && valid_point
+                && !row
+                    .issues
+                    .iter()
+                    .any(|s| s.starts_with("Отсутствует вложение"))
+            {
+                row.action = "create".into();
+            }
         }
         // Client targets earlier rows by their position, independent of imported IDs.
-        previous.push((format!("row:{index}"), row.point.clone(), row.files.clone()));
+        previous.push((
+            format!("row:{index}"),
+            row.point.clone(),
+            row.files.clone(),
+            row.action.clone(),
+        ));
     }
     Ok(())
 }
@@ -659,6 +848,9 @@ pub(crate) async fn apply(
     }
     let mut resolved: BTreeMap<String, Point> = BTreeMap::new();
     let mut changed: BTreeMap<String, Point> = BTreeMap::new();
+    let mut updated_existing_ids: HashSet<String> = HashSet::new();
+    let mut file_sha_by_name: std::collections::HashMap<String, String> =
+        stored_files.iter().cloned().collect();
     let mut names: BTreeMap<String, String> = BTreeMap::new();
     let mut created = 0;
     let mut updated = 0;
@@ -714,10 +906,19 @@ pub(crate) async fn apply(
             p.file_names.clear();
             p.file_name.clear();
         }
+        let existing_target_hashes: HashSet<String> = p
+            .file_names
+            .iter()
+            .filter_map(|fname| file_sha_by_name.get(fname).cloned())
+            .collect();
+        let mut newly_attached_files = 0usize;
         for key in &row.files {
             let upload = &plan.files[key];
             let data = &decoded[key];
             let sha = digest(data);
+            if row.action == "attach" && existing_target_hashes.contains(&sha) {
+                continue;
+            }
             let map_key = format!("{}:{sha}", upload.name);
             let mapped = if let Some(name) = names.get(&map_key) {
                 name.clone()
@@ -733,15 +934,23 @@ pub(crate) async fn apply(
                     file::ActiveModel {
                         name: Set(name.clone()),
                         data: Set(data.clone()),
-                        sha256: Set(sha),
+                        sha256: Set(sha.clone()),
                     }
                     .insert(&tx)
                     .await?;
                 }
+                file_sha_by_name.insert(name.clone(), sha.clone());
                 names.insert(map_key, name.clone());
                 name
             };
-            p.file_names.push(mapped);
+            if !p.file_names.contains(&mapped) {
+                p.file_names.push(mapped);
+                newly_attached_files += 1;
+            }
+        }
+        if row.action == "attach" && newly_attached_files == 0 {
+            skipped += 1;
+            continue;
         }
         p.normalize()?;
         if target.is_some() {
@@ -751,6 +960,9 @@ pub(crate) async fn apply(
             } else {
                 updated += 1;
             }
+            if !row.target.starts_with("row:") {
+                updated_existing_ids.insert(p.id.clone());
+            }
         } else {
             p.active().insert(&tx).await?;
             created += 1;
@@ -758,7 +970,15 @@ pub(crate) async fn apply(
         resolved.insert(format!("row:{index}"), p.clone());
         changed.insert(p.id.clone(), p);
     }
-    let result = json!({"created":created,"updated":updated,"attached":attached,"skipped":skipped,"points":changed.into_values().collect::<Vec<_>>()});
+    let result = json!({
+        "total": plan.rows.len(),
+        "created": created,
+        "updated": updated,
+        "attached": attached,
+        "updated_points": updated_existing_ids.len(),
+        "skipped": skipped,
+        "points": changed.into_values().collect::<Vec<_>>()
+    });
     sync_receipt::ActiveModel {
         id: Set(receipt_id),
         payload: Set(payload),

@@ -1,6 +1,8 @@
 """Native assistant UI; all network operations run outside the GUI thread."""
 import copy
+import zipfile
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 from PyQt5.QtCore import QThread, QTimer, Qt, pyqtSignal
 from PyQt5.QtWidgets import (
@@ -44,6 +46,12 @@ class AssistantDialog(QDialog):
         self.proposals = []
         self.attachment_paths = []
         self.import_prompt = ""
+        self.remaining_batches = []
+        self.next_batch_pending = None
+        self.batch_index = 0
+        self.batch_total = 0
+        self.batch_totals = None
+        self.batch_temp_dir = None
         self.history = AssistantHistory(history_path or DATA_DIR / "assistant_history.json")
         self.settings_path = self.history.path.with_suffix(".settings.json")
         self.settings_dirty = False
@@ -222,9 +230,13 @@ class AssistantDialog(QDialog):
         self.mode.setMaximumWidth(210)
         tools.addWidget(self.mode)
         self.attach_files = QPushButton("Прикрепить файлы")
-        self.attach_files.setToolTip("CAR/GDDF, ZIP/RAR/7Z · до 100 файлов / 24 MiB")
+        self.attach_files.setToolTip("CAR/GDDF, ZIP/RAR/7Z · можно добавлять несколько раз")
         self.attach_files.clicked.connect(self.choose_files)
         tools.addWidget(self.attach_files)
+        self.attach_folder = QPushButton("Добавить папку")
+        self.attach_folder.setToolTip("Рекурсивно соберёт все .car из папки и подпапок")
+        self.attach_folder.clicked.connect(self.choose_folder)
+        tools.addWidget(self.attach_folder)
         tools.addStretch()
         chat.addLayout(tools)
         self.attachments = QWidget()
@@ -580,7 +592,7 @@ class AssistantDialog(QDialog):
         self.apply.setEnabled(False)
 
     def busy(self, value):
-        for widget in (self.attach_files, self.remove_files, self.import_review):
+        for widget in (self.attach_files, self.attach_folder, self.remove_files, self.import_review):
             widget.setEnabled(not value)
         for widget in (self.send, self.mode, self.prompt, self.close_button, self.api_key, self.model, self.sessions, self.new_session, self.analyze_example, self.create_example, self.proposal_messages):
             widget.setEnabled(not value)
@@ -608,6 +620,11 @@ class AssistantDialog(QDialog):
         self.worker.deleteLater()
         self.worker = None
         self.busy(False)
+        if self.next_batch_pending is not None:
+            next_batch, credentials = self.next_batch_pending
+            self.next_batch_pending = None
+            self._start_preview_batch(next_batch, credentials, log_message=True)
+            return
         if self.queued_attachments is not None:
             paths, self.queued_attachments = self.queued_attachments, None
             self.set_attachments(paths)
@@ -653,7 +670,35 @@ class AssistantDialog(QDialog):
     def choose_files(self):
         paths, _ = QFileDialog.getOpenFileNames(self, "Файлы для создания точек", "", "Замеры и архивы (*.car *.gddf *.zip *.rar *.7z);;Архивы (*.zip *.rar *.7z);;Все файлы (*)")
         if paths:
-            self.set_attachments(paths)
+            self.add_attachments(paths)
+
+    def choose_folder(self):
+        folder = QFileDialog.getExistingDirectory(self, "Выберите папку с файлами .car", "")
+        if not folder:
+            return
+        found = self.collect_car_files(folder)
+        if not found:
+            self.status.setText("В выбранной папке и подпапках файлы .car не найдены.")
+            return
+        self.add_attachments(found)
+        self.status.setText(f"Добавлено .car из папки «{Path(folder).name}»: {len(found)} (всего выбрано: {len(self.attachment_paths)}).")
+
+    @staticmethod
+    def collect_car_files(folder):
+        root = Path(folder)
+        if not root.is_dir():
+            return []
+        return [str(p) for p in sorted(root.rglob("*")) if p.is_file() and p.suffix.lower() == ".car"]
+
+    def add_attachments(self, paths):
+        merged = list(self.attachment_paths)
+        seen = {str(Path(p).resolve()) if Path(p).exists() else str(p) for p in merged}
+        for path in paths:
+            key = str(Path(path).resolve()) if Path(path).exists() else str(path)
+            if key not in seen:
+                seen.add(key)
+                merged.append(str(path))
+        self.set_attachments(merged)
 
     def set_attachments(self, paths):
         if self.worker is not None:
@@ -677,6 +722,14 @@ class AssistantDialog(QDialog):
 
     def _clear_import(self):
         self.attachment_paths = []
+        self.remaining_batches = []
+        self.next_batch_pending = None
+        self.batch_index = 0
+        self.batch_total = 0
+        self.batch_totals = None
+        if self.batch_temp_dir is not None:
+            self.batch_temp_dir.cleanup()
+            self.batch_temp_dir = None
         self.attachment_label.clear()
         self.attachments.hide()
         self.import_review.clear()
@@ -721,6 +774,64 @@ class AssistantDialog(QDialog):
             self.session_imports.pop(self.session_id, None)
         self.session_id = session_id
 
+    def _prepare_import_batches(self, paths):
+        max_batch_files = 40
+        max_batch_bytes = 18 * 1024 * 1024
+        if self.batch_temp_dir is not None:
+            self.batch_temp_dir.cleanup()
+            self.batch_temp_dir = None
+
+        expanded = []
+        for raw_path in paths:
+            path = Path(raw_path)
+            if path.is_dir():
+                expanded.extend(self.collect_car_files(path))
+                continue
+            if path.is_file() and path.suffix.lower() == ".zip":
+                try:
+                    with zipfile.ZipFile(path, "r") as zf:
+                        car_infos = [
+                            info for info in zf.infolist()
+                            if not info.is_dir() and info.filename.lower().endswith(".car")
+                        ]
+                        total_unpacked = sum(info.file_size for info in zf.infolist() if not info.is_dir())
+                        if car_infos and (total_unpacked > max_batch_bytes or len(car_infos) > max_batch_files):
+                            if self.batch_temp_dir is None:
+                                self.batch_temp_dir = TemporaryDirectory()
+                            temp_root = Path(self.batch_temp_dir.name)
+                            for idx, info in enumerate(car_infos):
+                                norm = info.filename.replace("\\", "/")
+                                if norm.startswith("/") or ".." in norm.split("/") or ":" in norm:
+                                    continue
+                                target = temp_root / f"{idx:04d}_{Path(norm).name}"
+                                target.write_bytes(zf.read(info))
+                                expanded.append(str(target))
+                            continue
+                except zipfile.BadZipFile:
+                    pass
+            expanded.append(str(path))
+
+        if not expanded:
+            return []
+
+        if len(expanded) <= max_batch_files and sum(Path(p).stat().st_size for p in expanded if Path(p).is_file()) <= max_batch_bytes:
+            return [expanded]
+
+        batches = []
+        current = []
+        current_bytes = 0
+        for item in expanded:
+            size = Path(item).stat().st_size if Path(item).is_file() else 0
+            if current and (len(current) >= max_batch_files or current_bytes + size > max_batch_bytes):
+                batches.append(current)
+                current = []
+                current_bytes = 0
+            current.append(item)
+            current_bytes += size
+        if current:
+            batches.append(current)
+        return batches
+
     def preview_import(self, repeat=False):
         if repeat and self.import_review.plan:
             plan = self.import_review.plan
@@ -733,24 +844,43 @@ class AssistantDialog(QDialog):
         credentials = self.credentials()
         if credentials is None:
             return
-        key, model = credentials
         if not repeat:
             self.import_prompt = self.prompt.toPlainText().strip()
-        paths = list(self.attachment_paths)
+            batches = self._prepare_import_batches(list(self.attachment_paths))
+            if not batches:
+                self.status.setText("Не найдены файлы для импорта.")
+                return
+            self.batch_total = len(batches)
+            self.batch_index = 1
+            self.remaining_batches = batches[1:]
+            self.batch_totals = {"total": 0, "created": 0, "updated": 0, "attached": 0, "updated_points": 0, "skipped": 0}
+            batch_paths = batches[0]
+        else:
+            batch_paths = list(self.attachment_paths)
+        self._start_preview_batch(batch_paths, credentials, log_message=not repeat)
+
+    def _start_preview_batch(self, paths, credentials, *, log_message=True):
+        key, model = credentials
+        batch_prefix = f"Партия {self.batch_index} из {self.batch_total}: " if self.batch_total > 1 else ""
         def show(plan):
-            if not repeat:
-                text = "Импорт файлов: " + ", ".join(Path(path).name for path in paths)
+            if log_message:
+                preview_names = ", ".join(Path(path).name for path in paths[:10])
+                if len(paths) > 10:
+                    preview_names += f" и ещё {len(paths) - 10}"
+                text = f"{batch_prefix}Импорт файлов ({len(paths)}): {preview_names}"
                 if self.import_prompt:
                     text += "\n" + self.import_prompt
                 try:
-                    self.adopt_session(self.history.append(self.session_id, text, "create", {"answer": f"ИИ подготовил точки: {len(plan['rows'])}. Проверьте и подтвердите импорт. Черновик сохраняется на устройстве.", "points": [], "demo": False}))
+                    self.adopt_session(self.history.append(self.session_id, text, "create", {"answer": f"{batch_prefix}ИИ подготовил точки: {len(plan['rows'])}. Проверьте и подтвердите импорт. Черновик сохраняется на устройстве.", "points": [], "demo": False}))
                     self.refresh_sessions()
                     self.render_session()
                 except HistoryError as error:
                     self.answer.appendPlainText(str(error))
             self.clear_proposals()
             self.show_import_plan(plan)
-        self.status.setText("ИИ разбирает файлы…")
+            if self.batch_total > 1:
+                self.status.setText(f"{batch_prefix}проверьте точки перед импортом ({len(plan['rows'])}).")
+        self.status.setText(f"{batch_prefix}ИИ разбирает файлы ({len(paths)})…")
         budget = max(0, 16000 - len(self.import_prompt.encode('utf-8')) - 256)
         context = '\n'.join(message['role'] + ': ' + message['content'] for message in self.history.context(self.session_id)[-6:])
         context = context.encode('utf-8')[-budget:].decode('utf-8', errors='ignore') if budget else ''
@@ -764,9 +894,41 @@ class AssistantDialog(QDialog):
         self.start_request(lambda: self.api.ai_import_apply(plan), self.import_saved)
 
     def import_saved(self, result):
-        self.cancel_import()
         self.points_added.emit(result["points"])
-        summary = import_summary(result)
+        if self.batch_totals is None:
+            self.batch_totals = {"total": 0, "created": 0, "updated": 0, "attached": 0, "updated_points": 0, "skipped": 0}
+        created = int(result.get("created", 0))
+        updated = int(result.get("updated", 0))
+        attached = int(result.get("attached", 0))
+        updated_points = int(result.get("updated_points", updated + attached))
+        skipped = int(result.get("skipped", 0))
+        total = int(result.get("total", created + updated + attached + skipped))
+        self.batch_totals["total"] += total
+        self.batch_totals["created"] += created
+        self.batch_totals["updated"] += updated
+        self.batch_totals["attached"] += attached
+        self.batch_totals["updated_points"] += updated_points
+        self.batch_totals["skipped"] += skipped
+
+        if self.remaining_batches:
+            next_batch = self.remaining_batches.pop(0)
+            self.batch_index += 1
+            batch_summary = f"Партия {self.batch_index - 1} из {self.batch_total} завершена. " + import_summary(result)
+            try:
+                self.adopt_session(self.history.append(self.session_id, f"Подтверждена партия {self.batch_index - 1} из {self.batch_total}.", "create", {"answer": batch_summary, "points": [], "demo": False}))
+                self.refresh_sessions()
+                self.render_session()
+            except HistoryError as error:
+                self.answer.appendPlainText(batch_summary)
+                self.status.setText(str(error))
+            credentials = self.credentials()
+            if credentials is not None:
+                self.next_batch_pending = (next_batch, credentials)
+                return
+
+        final_totals = dict(self.batch_totals)
+        self.cancel_import()
+        summary = import_summary(final_totals)
         try:
             self.adopt_session(self.history.append(self.session_id, "Подтверждён импорт файлов.", "create", {"answer": summary, "points": [], "demo": False}))
             self.refresh_sessions()
@@ -775,8 +937,10 @@ class AssistantDialog(QDialog):
             self.answer.appendPlainText(summary)
             self.status.setText(str(error))
         else:
-            self.status.setText("Импорт завершён.")
+            self.status.setText(summary)
         self.prompt.clear()
+        if self.isVisible():
+            QMessageBox.information(self, "Отчёт по импорту", summary)
 
     def show_reply(self, data):
         self.status.setText("Ответ ИИ получен.")

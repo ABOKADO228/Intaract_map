@@ -97,13 +97,13 @@ class ApiClient:
             if url.scheme != "https" and not (url.scheme == "http" and url.hostname in {"localhost", "127.0.0.1", "::1"}):
                 raise ApiError("Для передачи ключа ИИ укажите HTTPS-адрес сервера карты.")
             payload.update(api_key=api_key.strip(), model=model.strip())
-        return self.request("POST", "/ai/import/preview", payload=payload, timeout=(5, 90))
+        return self.request("POST", "/ai/import/preview", payload=payload, timeout=(5, 300))
 
     def ai_import_apply(self, plan):
-        return self.request("POST", "/ai/import/apply", payload=plan, timeout=(5, 90))
+        return self.request("POST", "/ai/import/apply", payload=plan, timeout=(5, 300))
 
     def ai_import_review(self, plan):
-        return self.request("POST", "/ai/import/review", payload=plan, timeout=(5, 90))
+        return self.request("POST", "/ai/import/review", payload=plan, timeout=(5, 120))
 
     def update_point(self, point):
         return self.request("PUT", "/points/" + quote(point["id"], safe=""), payload=point)

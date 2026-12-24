@@ -50,7 +50,7 @@ async fn app(_token: Option<String>) -> Router {
             json!({"name":"AI A","lat":1,"lng":2})
         } else if content.contains("lat: 3\nlng: 4") {
             json!({"name":"AI B","lat":3,"lng":4})
-        } else if content=="lat: 59\nlng: 30" {
+        } else if content == "lat: 59\nlng: 30" || content == "lat: 59\nlng: 30\ncomments: second" {
             json!({"name":null,"lat":59,"lng":30})
         } else {
             json!({"name":null,"lat":null,"lng":null})
@@ -214,7 +214,8 @@ async fn rar_and_sevenz_read_nested_unicode_measurements_and_ask_about_duplicate
         let mut plan = preview(&app, vec![sample.clone()]).await;
         assert_eq!(plan["rows"].as_array().unwrap().len(), 2);
         assert_eq!(plan["rows"][1]["previous"], json!(["row:0"]));
-        assert_eq!(plan["rows"][1]["action"], "");
+        assert_eq!(plan["rows"][1]["action"], "attach");
+        assert_eq!(plan["rows"][1]["target"], "row:0");
         let sources: Vec<_> = plan["rows"]
             .as_array()
             .unwrap()
@@ -257,7 +258,7 @@ async fn rar_and_sevenz_read_nested_unicode_measurements_and_ask_about_duplicate
         );
         let again = preview(&app, vec![sample]).await;
         for row in again["rows"].as_array().unwrap() {
-            assert_eq!(row["action"], "");
+            assert_eq!(row["action"], "skip");
             assert!(!row["matches"].as_array().unwrap().is_empty());
         }
     }
@@ -386,21 +387,24 @@ async fn missing_coordinates_and_duplicate_rows_require_decisions_then_attach() 
     let app = app(None).await;
     let archive = zip(&[
         ("folder/a.car", b"lat: 59\nlng: 30"),
-        ("folder/b.car", b"lat: 59\nlng: 30"),
+        ("folder/b.car", b"lat: 59\nlng: 30\ncomments: second"),
+        ("folder/b_same.car", b"lat: 59\nlng: 30"),
         ("folder/c.car", b"no coordinates"),
     ]);
     let mut plan = preview(&app, vec![upload("wells.zip", &archive)]).await;
-    assert_eq!(plan["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(plan["rows"].as_array().unwrap().len(), 4);
+    assert_eq!(plan["rows"][0]["action"], "create");
     assert_eq!(plan["rows"][1]["previous"], json!(["row:0"]));
-    assert_eq!(plan["rows"][1]["action"], "");
-    assert!(plan["rows"][2]["point"]["lat"].is_null());
+    assert_eq!(plan["rows"][1]["action"], "attach");
+    assert_eq!(plan["rows"][1]["target"], "row:0");
+    assert_eq!(plan["rows"][2]["action"], "skip");
+    assert!(plan["rows"][3]["point"]["lat"].is_null());
+    assert_eq!(plan["rows"][3]["action"], "");
     assert_eq!(
         call(&app, "POST", "/ai/import/apply", plan.clone()).await.0,
         StatusCode::BAD_REQUEST
     );
-    plan["rows"][1]["action"] = json!("attach");
-    plan["rows"][1]["target"] = json!("row:0");
-    plan["rows"][2]["action"] = json!("skip");
+    plan["rows"][3]["action"] = json!("skip");
     let (status, bytes) = call(&app, "POST", "/ai/import/apply", plan).await;
     assert_eq!(
         status,
@@ -408,7 +412,9 @@ async fn missing_coordinates_and_duplicate_rows_require_decisions_then_attach() 
         "{}",
         String::from_utf8_lossy(&bytes)
     );
+    assert_eq!(value(&bytes)["created"], 1);
     assert_eq!(value(&bytes)["attached"], 1);
+    assert_eq!(value(&bytes)["skipped"], 2);
     assert_eq!(
         value(&bytes)["points"][0]["fileNames"]
             .as_array()
@@ -430,7 +436,8 @@ async fn existing_duplicate_supports_update_attach_and_concurrent_edit_detection
     )
     .await;
     assert_eq!(plan["rows"][0]["matches"][0]["id"], "existing");
-    assert_eq!(plan["rows"][0]["action"], "");
+    assert_eq!(plan["rows"][0]["action"], "attach");
+    assert_eq!(plan["rows"][0]["target"], "existing");
     plan["rows"][0]["action"] = json!("update");
     plan["rows"][0]["target"] = json!("existing");
     let mut changed = point("existing");
@@ -621,8 +628,9 @@ async fn recheck_preserves_coordinate_edits_and_finds_target_by_name() {
     );
     let mut plan = value(&bytes);
     assert_eq!(plan["rows"][0]["point"]["lat"], 0);
-    assert!(plan["rows"][0]["issues"].as_array().unwrap().is_empty());
     assert_eq!(plan["rows"][0]["matches"][0]["id"], "existing");
+    assert_eq!(plan["rows"][0]["action"], "attach");
+    assert_eq!(plan["rows"][0]["target"], "existing");
     plan["rows"][0]["action"] = json!("attach");
     plan["rows"][0]["target"] = json!("existing");
     let (status, bytes) = call(&app, "POST", "/ai/import/apply", plan).await;
@@ -763,7 +771,7 @@ async fn geocoder_fills_missing_coordinates_by_settlement_name_with_explicit_rev
     assert_eq!(s, StatusCode::OK);
 
     // 1. File import without coords -> geocoded + review warning + requires explicit action.
-    let mut plan = preview(
+    let plan = preview(
         &app,
         vec![upload(
             "007_060416_лужки_01п.car",
@@ -773,14 +781,13 @@ async fn geocoder_fills_missing_coordinates_by_settlement_name_with_explicit_rev
     .await;
     assert_eq!(plan["rows"][0]["point"]["lat"], 59.048462);
     assert_eq!(plan["rows"][0]["point"]["lng"], 30.104521);
-    assert_eq!(plan["rows"][0]["action"], "");
+    assert_eq!(plan["rows"][0]["action"], "create");
     assert!(
         plan["rows"][0]["issues"][0]
             .as_str()
             .unwrap()
             .contains("Координаты определены приблизительно")
     );
-    plan["rows"][0]["action"] = json!("create");
     let (status, bytes) = call(&app, "POST", "/ai/import/apply", plan).await;
     assert_eq!(
         status,
@@ -829,4 +836,61 @@ async fn only_car_measurement_format_is_supported_gis_and_las_are_rejected() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{filename}");
         assert!(value(&bytes)["error"].as_str().unwrap().contains("CAR"));
     }
+}
+
+#[tokio::test]
+async fn recursive_car_archive_auto_attaches_missing_skips_already_attached_and_reports_totals() {
+    let app = app(None).await;
+    call(
+        &app,
+        "POST",
+        "/files",
+        upload("already.car", b"lat: 59.93\nlng: 30.34"),
+    )
+    .await;
+    let mut existing = point("existing-well");
+    existing["fileNames"] = json!(["already.car"]);
+    call(&app, "POST", "/points", existing).await;
+
+    let archive = zip(&[
+        ("dir1/sub/already.car", b"lat: 59.93\nlng: 30.34"),
+        (
+            "dir1/sub2/new_for_existing.car",
+            b"lat: 59.93\nlng: 30.34\ndepth: 150",
+        ),
+        ("dir2/deep/brand_new.car", b"lat: 3\nlng: 4"),
+    ]);
+    let plan = preview(&app, vec![upload("folders.zip", &archive)]).await;
+    assert_eq!(plan["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(plan["rows"][0]["action"], "skip");
+    assert_eq!(plan["rows"][1]["action"], "attach");
+    assert_eq!(plan["rows"][1]["target"], "existing-well");
+    assert_eq!(plan["rows"][2]["action"], "create");
+
+    let (status, bytes) = call(&app, "POST", "/ai/import/apply", plan).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let report = value(&bytes);
+    assert_eq!(report["total"], 3);
+    assert_eq!(report["created"], 1);
+    assert_eq!(report["updated"], 0);
+    assert_eq!(report["attached"], 1);
+    assert_eq!(report["updated_points"], 1);
+    assert_eq!(report["skipped"], 1);
+
+    let plan2 = preview(&app, vec![upload("folders.zip", &archive)]).await;
+    for row in plan2["rows"].as_array().unwrap() {
+        assert_eq!(row["action"], "skip");
+    }
+    let (status2, bytes2) = call(&app, "POST", "/ai/import/apply", plan2).await;
+    assert_eq!(status2, StatusCode::OK);
+    let report2 = value(&bytes2);
+    assert_eq!(report2["created"], 0);
+    assert_eq!(report2["attached"], 0);
+    assert_eq!(report2["updated_points"], 0);
+    assert_eq!(report2["skipped"], 3);
 }

@@ -44,8 +44,18 @@ def import_problem(plan):
 
 
 def import_summary(result):
-    return (f"Создано: {result['created']}. Обновлено: {result['updated']}. "
-            f"Прикреплено к точкам: {result['attached']}. Пропущено: {result['skipped']}.")
+    created = int(result.get("created", 0))
+    updated = int(result.get("updated", 0))
+    attached = int(result.get("attached", 0))
+    updated_points = int(result.get("updated_points", updated + attached))
+    skipped = int(result.get("skipped", 0))
+    total = int(result.get("total", created + updated + attached + skipped))
+    return (
+        f"Отчёт по импорту (всего: {total}) — "
+        f"Создано: {created}. "
+        f"Обновлено: {updated_points} (данные: {updated}, прикреплено .car: {attached}). "
+        f"Пропущено: {skipped}."
+    )
 
 
 class ImportReview(QFrame):
@@ -60,6 +70,9 @@ class ImportReview(QFrame):
         self.root = QVBoxLayout(self)
         self.root.setContentsMargins(0, 0, 0, 0)
         self.root.setSpacing(8)
+        self.counts = QLabel()
+        self.counts.setWordWrap(True)
+        self.root.addWidget(self.counts)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -207,6 +220,16 @@ class ImportReview(QFrame):
 
     def validate(self):
         # During construction later row controls have not been created yet.
+        rows = (self.plan or {}).get("rows") or []
+        c_create = sum(1 for r in rows if r.get("action") == "create")
+        c_attach = sum(1 for r in rows if r.get("action") == "attach")
+        c_update = sum(1 for r in rows if r.get("action") == "update")
+        c_skip = sum(1 for r in rows if r.get("action") == "skip")
+        c_pending = len(rows) - (c_create + c_attach + c_update + c_skip)
+        parts = [f"Всего: {len(rows)}", f"добавить: {c_create}", f"прикрепить .car: {c_attach}", f"обновить: {c_update}", f"пропустить: {c_skip}"]
+        if c_pending:
+            parts.append(f"нужен выбор: {c_pending}")
+        self.counts.setText(" · ".join(parts))
         message = import_problem(self.plan)
         self.problem.setText(message)
         self.problem.setVisible(bool(message))

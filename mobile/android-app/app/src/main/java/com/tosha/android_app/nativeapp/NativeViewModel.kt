@@ -548,7 +548,12 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
             require(repo.points(address).getJSONObject("pending").length() == 0) { "Сначала завершите синхронизацию и разрешите конфликты" }
             client.request("/ai/import/apply", plan) as JSONObject
         }
-        val outcome = "Создано: ${result.optInt("created")}, обновлено: ${result.optInt("updated")}, прикреплено: ${result.optInt("attached")}"
+        val created = result.optInt("created")
+        val updated = result.optInt("updated")
+        val attached = result.optInt("attached")
+        val updatedPoints = if (result.has("updated_points")) result.optInt("updated_points") else updated + attached
+        val skipped = result.optInt("skipped")
+        val outcome = "Добавлено: $created, обновлено точек: $updatedPoints (данные: $updated, прикреплено .car: $attached), пропущено: $skipped"
         finishImport(outcome, address); notice(outcome); sync()
     }
     fun downloadArea() = operation {
