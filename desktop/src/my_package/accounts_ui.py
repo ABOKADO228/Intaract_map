@@ -5,7 +5,7 @@ from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFormL
                             QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
                             QRadioButton, QSizePolicy, QVBoxLayout, QWidget)
 from api_client import ApiClient, ApiUnavailable
-from client_settings import normalize_server_url, save_settings
+from client_settings import normalize_server_url, save_settings, load_settings
 from config import SETTINGS_PATH, RESOURCES_DIR
 
 
@@ -575,6 +575,13 @@ class UsersTab(AccountPanel):
 
     def fetch_users(self):
         self.api.identity = self.api.request("GET", "/auth/me")
+        try:
+            settings = load_settings(SETTINGS_PATH)
+            if settings.get("server_url") == self.api.base_url and settings.get("server_token") == self.api.token:
+                settings["user"] = self.api.identity
+                save_settings(SETTINGS_PATH, settings)
+        except (OSError, ValueError):
+            pass
         if self.api.identity.get("role") != "admin":
             return []
         users = self.api.request("GET", "/auth/users")
@@ -767,4 +774,8 @@ class ProfileTab(AccountPanel):
         if self.new.text(): payload["new_password"] = self.new.text()
         def after(user):
             self.api.identity = user; self.login.setText(user["login"]); self.current.clear(); self.new.clear()
+            settings = load_settings(SETTINGS_PATH)
+            if settings.get('server_url') == self.api.base_url and settings.get('server_token') == self.api.token:
+                settings['user'] = user
+                save_settings(SETTINGS_PATH, settings)
         self.run(lambda: self.api.request("PUT", "/auth/me", payload=payload), after)

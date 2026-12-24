@@ -19,12 +19,22 @@ def import_problem(plan):
         if action == "skip":
             continue
         if action in {"update", "attach"}:
-            if not row["target"]:
+            target_id = row.get("target") or ""
+            if not target_id:
                 return f"Точка {index + 1}: выберите, с какой точкой работать."
-            if row["target"].startswith("row:"):
-                target = int(row["target"][4:])
-                if target >= index or plan["rows"][target]["action"] == "skip":
+            if target_id.startswith("row:"):
+                try:
+                    target = int(target_id[4:])
+                except ValueError:
+                    return f"Точка {index + 1}: некорректная целевая точка."
+                if target < 0 or target >= index or plan["rows"][target]["action"] == "skip":
                     return f"Точка {index + 1}: предыдущая точка пропущена."
+                if target_id not in (row.get("previous") or []):
+                    return f"Точка {index + 1}: повторно проверьте дубликаты."
+            else:
+                match_ids = {m.get("id") for m in (row.get("matches") or []) if isinstance(m, dict)}
+                if target_id not in match_ids:
+                    return f"Точка {index + 1}: выберите целевую точку из совпадений."
         if action != "attach":
             for field, limit in (("lat", 90), ("lng", 180)):
                 number = row["point"].get(field)
@@ -39,6 +49,7 @@ def import_summary(result):
 
 
 class ImportReview(QFrame):
+    changed = pyqtSignal()
     apply_requested = pyqtSignal()
     refresh_requested = pyqtSignal()
     cancel_requested = pyqtSignal()
@@ -200,6 +211,7 @@ class ImportReview(QFrame):
         self.problem.setText(message)
         self.problem.setVisible(bool(message))
         self.apply.setEnabled(not message)
+        self.changed.emit()
 
     def clear(self):
         self.plan = None

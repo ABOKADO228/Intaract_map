@@ -68,4 +68,22 @@ class NativeApiTest {
         try { NativeApi("http://map.example", "password").request("/ai/chat", JSONObject().put("api_key", "test-key")); fail("API key sent over HTTP") }
         catch (e: IllegalArgumentException) { assertTrue(e.message!!.contains("HTTPS")) }
     }
+    @Test fun attachmentUploadAndDownloadEncodeUnicodeNamesAndHandleMissing() {
+        server(body = """{"name":"отчёт 1.car"}""") { base, lines ->
+            val saved = NativeApi(base, "session.token").uploadFile("отчёт 1.car", "hello".toByteArray())
+            assertEquals("отчёт 1.car", saved)
+            assertEquals("POST /files HTTP/1.1", lines.first())
+            val payload = JSONObject(lines.last())
+            assertEquals("отчёт 1.car", payload.getString("name"))
+            assertEquals("aGVsbG8=", payload.getString("data"))
+        }
+        server(body = "car-bytes") { base, lines ->
+            val bytes = NativeApi(base, "session.token").downloadFile("отчёт 1.car")
+            assertArrayEquals("car-bytes".toByteArray(), bytes)
+            assertTrue(lines.first().startsWith("GET /files/%D0%BE%D1%82%D1%87%D1%91%D1%82%201.car HTTP/1.1"))
+        }
+        server(status = "404 Not Found", body = """{"error":"missing"}""") { base, _ ->
+            assertNull(NativeApi(base, "session.token").downloadFile("missing.car"))
+        }
+    }
 }

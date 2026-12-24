@@ -1,6 +1,6 @@
 [package]
 name = "intaract-map-server"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 default-run = "intaract-map-server"
 

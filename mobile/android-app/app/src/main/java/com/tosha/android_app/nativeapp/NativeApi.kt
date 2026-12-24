@@ -5,6 +5,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
 import java.util.Base64
 
 internal fun normalizeServer(value: String): String {
@@ -44,6 +45,37 @@ internal class NativeApi(server: String, private val password: String) {
             val data = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() } ?: "{}"
             if (status !in 200..299) error(runCatching { JSONObject(data).optString("error") }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Сервер: HTTP $status")
             return JSONTokener(data).nextValue()
+        } catch (e: java.net.SocketTimeoutException) { throw NativeConnectionException("Превышено время ожидания сервера") }
+        catch (e: java.io.IOException) { throw NativeConnectionException("Сервер недоступен. Проверьте адрес, сеть и HTTPS-сертификат.") }
+        finally { c.disconnect() }
+    }
+    fun uploadFile(name: String, data: ByteArray): String {
+        PointDocument.validateFileName(name)
+        val payload = JSONObject()
+            .put("name", name)
+            .put("data", Base64.getEncoder().encodeToString(data))
+        val result = request("/files", payload) as JSONObject
+        return result.getString("name")
+    }
+    fun downloadFile(name: String): ByteArray? {
+        PointDocument.validateFileName(name)
+        val encoded = URLEncoder.encode(name, "UTF-8").replace("+", "%20")
+        val c = URL("$base/files/$encoded").openConnection() as HttpURLConnection
+        c.instanceFollowRedirects = false
+        c.connectTimeout = 8000; c.readTimeout = 60000
+        c.setRequestProperty("Authorization", credentials)
+        c.setRequestProperty("User-Agent", "IntaractMap/2.0 (+https://github.com/ABOKADO228/Intaract_map)")
+        try {
+            c.requestMethod = "GET"
+            val status = c.responseCode
+            if (status == 404) return null
+            if (status == 401) throw NativeAuthException(password)
+            require(status !in 300..399) { "Сервер перенаправляет запрос. Укажите конечный HTTPS-адрес." }
+            if (status !in 200..299) {
+                val data = c.errorStream?.bufferedReader()?.use { it.readText() } ?: "{}"
+                error(runCatching { JSONObject(data).optString("error") }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Сервер: HTTP $status")
+            }
+            return c.inputStream.use { it.readBytes() }
         } catch (e: java.net.SocketTimeoutException) { throw NativeConnectionException("Превышено время ожидания сервера") }
         catch (e: java.io.IOException) { throw NativeConnectionException("Сервер недоступен. Проверьте адрес, сеть и HTTPS-сертификат.") }
         finally { c.disconnect() }

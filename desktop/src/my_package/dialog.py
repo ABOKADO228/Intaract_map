@@ -5,6 +5,7 @@ from html_json import script_json
 from local_web_page import harden_view
 import os
 import uuid
+import hashlib
 from pathlib import Path
 from typing import Optional
 
@@ -14,11 +15,16 @@ from PyQt5.QtWebEngineWidgets import QWebEngineView
 from PyQt5.QtWidgets import QMainWindow, QMessageBox, QSizePolicy, QVBoxLayout, QWidget
 
 from config import FILE_DIR, RESOURCES_DIR
+from local_drafts import read_draft, write_draft
 
 
 class DialogBridge(QObject):
     formDataSubmitted = pyqtSignal(dict)
     cancelRequested = pyqtSignal()
+
+    @pyqtSlot(str)
+    def saveDraft(self, value):
+        self.parent().save_draft(json.loads(value))
 
     @pyqtSlot()
     def cancel(self):
@@ -48,7 +54,9 @@ class DialogBridge(QObject):
 
                     base_name, extension = os.path.splitext(file_name)
                     unique_name = f"{base_name}_{uuid.uuid4().hex[:8]}{extension}"
-                    file_path = Path(FILE_DIR) / unique_name
+                    owner = self.parent().parent() if self.parent() is not None else None
+                    directory = owner.data_manager.file_dir if owner is not None else FILE_DIR
+                    file_path = Path(directory) / unique_name
                     file_path.parent.mkdir(parents=True, exist_ok=True)
                     with open(file_path, "wb") as handle:
                         handle.write(file_bytes)
@@ -78,6 +86,16 @@ class DialogWindow(QMainWindow):
         self.resize(min(620, available.width() - 64), min(760, available.height() - 64))
         self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
         self.initial_data = initial_data
+        self.draft_confirmed = False
+        key = str((initial_data or {}).get('id') or 'new')
+        directory = parent.data_manager.data_path if parent is not None else Path(FILE_DIR).parent
+        self.draft_path = Path(directory) / 'point_drafts' / (hashlib.sha256(key.encode()).hexdigest() + '.json')
+        self.draft_error = ''
+        try:
+            self.form_draft = read_draft(self.draft_path)
+        except (ValueError, OSError):
+            self.form_draft = None
+            self.draft_error = 'Не удалось прочитать черновик. Исходный файл сохранён.'
         point = initial_data or {}
         self.coordinates = coordinates if coordinates is not None else (point.get("lat"), point.get("lng"))
 
@@ -100,6 +118,19 @@ class DialogWindow(QMainWindow):
         if event.isAccepted():
             self.closed.emit()
 
+    def save_draft(self, value):
+        if self.draft_confirmed:
+            return
+        try:
+            write_draft(self.draft_path, value)
+        except (OSError, ValueError, TypeError) as error:
+            self.draft_error = str(error)
+            QMessageBox.warning(self, 'Черновик', 'Не удалось сохранить черновик: ' + str(error))
+
+    def clear_draft(self):
+        self.draft_path.unlink(missing_ok=True)
+        self.draft_confirmed = True
+
     def load_template(self):
         html_template = self.read_file("form_template.html")
 
@@ -112,7 +143,7 @@ class DialogWindow(QMainWindow):
         )
         html_with_data = html_template.replace(
             "<!-- {{INITIAL_DATA}} -->",
-            f"<script>window.initialFormData = {initial_json}; window.formCoordinates = {script_json(self.coordinates)};</script>",
+            f"<script>window.initialFormData = {initial_json}; window.formCoordinates = {script_json(self.coordinates)}; window.initialPointDraft = {script_json(self.form_draft)}; window.initialDraftError = {script_json(self.draft_error)};</script>",
         )
 
         self.form.setHtml(

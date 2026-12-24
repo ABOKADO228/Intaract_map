@@ -20,6 +20,14 @@ async fn app(_token: Option<String>) -> Router {
         assert_eq!(user["mode"], "import");
         let prompt = user["prompt"].as_str().unwrap();
         let content = prompt.split("ДАННЫЕ ФАЙЛА:\n").nth(1).unwrap();
+        let summary: Value = serde_json::from_str(content).unwrap_or(Value::Null);
+        let metadata = summary["metadata"].as_array().map(|lines| lines.iter().map(|v| v.as_str().unwrap()).collect::<Vec<_>>().join("\n"));
+        if metadata.is_some() {
+            assert!(content.len() < 24000);
+            assert!(!content.contains("987654321"), "Raw curves reached the provider");
+        }
+        let content = metadata.as_deref().unwrap_or(content);
+        let content = content.strip_prefix("comments: ").unwrap_or(content);
         if content == "provider-error" { return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({"error":"private-provider-body"}))); }
         if content == "provider-invalid" { return (StatusCode::OK, Json(json!({"choices":[{"finish_reason":"stop","message":{"content":"not json"}}]}))); }
         let point = if let Ok(raw) = serde_json::from_str::<Value>(content) {
@@ -28,6 +36,12 @@ async fn app(_token: Option<String>) -> Router {
             selected
         } else if content == "lat: 9\nlng: 8" {
             json!({"name":"Ответ провайдера","lat":1,"lng":2,"deep":"45"})
+        } else if content.contains("Посёлок: Петровское") {
+            assert!(content.contains("Глубина: 130 м"));
+            assert!(content.contains("Фильтры: 110–125 м"));
+            assert_eq!(summary["measured_depth_range"]["max"], 125.0);
+            assert_eq!(summary["measured_depth_range"]["samples"], 10001);
+            json!({"name":"Петровское, скв. 2418","lat":0,"lng":30.34,"deep":"130","filters":"110–125 м"})
         } else if content.contains("Широта: 0") {
             json!({"name":"A","lat":0,"lng":30.34,"deep":"120"})
         } else if content.contains("59.93") || content.contains("59,93") {
@@ -88,8 +102,7 @@ fn point(id: &str) -> Value {
 }
 
 #[tokio::test]
-async fn ai_only_import_rejects_missing_key_provider_failures_and_oversized_text_without_fallback()
-{
+async fn summarized_import_requires_key_and_valid_provider_response_without_writing() {
     let app = app(None).await;
     for key in [Value::Null, json!(" ")] {
         let (status, bytes) = call(
@@ -112,7 +125,7 @@ async fn ai_only_import_rejects_missing_key_provider_failures_and_oversized_text
             &app,
             "POST",
             "/ai/import/preview",
-            json!({"files":[upload("a.car",content.as_bytes())]}),
+            json!({"files":[upload("a.car",format!("comments: {content}").as_bytes())]}),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
@@ -125,8 +138,10 @@ async fn ai_only_import_rejects_missing_key_provider_failures_and_oversized_text
         json!({"files":[upload("a.car",&vec![b'a';48001])]}),
     )
     .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(value(&bytes)["error"].as_str().unwrap().contains("48000"));
+    assert_eq!(status, StatusCode::OK);
+    let plan = value(&bytes);
+    assert!(plan["rows"][0]["point"]["lat"].is_null());
+    assert!(!plan["warnings"].as_array().unwrap().is_empty());
     assert!(
         value(&call(&app, "GET", "/points", Value::Null).await.1)
             .as_array()
@@ -137,6 +152,44 @@ async fn ai_only_import_rejects_missing_key_provider_failures_and_oversized_text
 
 fn upload(name: &str, data: &[u8]) -> Value {
     json!({"name":name,"data":STANDARD.encode(data)})
+}
+
+#[tokio::test]
+async fn large_car_sends_only_summary_and_retains_original_attachment_after_confirmation() {
+    let app = app(None).await;
+    let raw = format!(
+        "№ скв 2418\nПосёлок: Петровское\nШирота: 0\nДолгота: 30,34\nГлубина: 130 м\nГлубина Гамма\n{}125 987654321\nФильтры: 110–125 м",
+        "1 987654321\n".repeat(10000)
+    );
+    let (encoded, _, _) = encoding_rs::WINDOWS_1251.encode(&raw);
+    assert!(encoded.len() > 48000);
+    let plan = preview(&app, vec![upload("2418.петровское.car", &encoded)]).await;
+    assert_eq!(plan["rows"][0]["point"]["name"], "Петровское, скв. 2418");
+    assert_eq!(plan["rows"][0]["point"]["deep"], "130");
+    assert_eq!(plan["rows"][0]["point"]["filters"], "110–125 м");
+    assert!(
+        value(&call(&app, "GET", "/points", Value::Null).await.1)
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let (status, bytes) = call(&app, "POST", "/ai/import/apply", plan).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    assert_eq!(
+        value(&bytes)["points"][0]["fileNames"],
+        json!(["2418.петровское.car"])
+    );
+    assert_eq!(
+        call(&app, "GET", "/files/2418.петровское.car", Value::Null)
+            .await
+            .1,
+        encoded.as_ref()
+    );
 }
 fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut archive = zip::ZipWriter::new(Cursor::new(vec![]));

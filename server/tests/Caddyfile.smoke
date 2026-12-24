@@ -1,0 +1,8 @@
+{
+	default_sni {$MAP_PUBLIC_IP}
+}
+
+{$MAP_PUBLIC_IP} {
+	tls internal
+	reverse_proxy server:8080
+}

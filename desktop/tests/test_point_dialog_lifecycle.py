@@ -270,6 +270,32 @@ class PointDialogLifecycleTest(unittest.TestCase):
             self.window.export_points()
         archive.assert_called_once_with(path, legacy=True)
 
+    def test_edit_point_updates_coordinates_and_rejects_invalid_wgs84(self):
+        point_id = self.window.data_manager.add_point({"name": "Well", "lat": 59.93, "lng": 30.34})
+        self.window.points = self.window.data_manager.current_data
+        with patch("map_app.QMessageBox.warning") as warning:
+            self.window.process_point_edit(point_id, {"name": "Well", "lat": 95.0, "lng": 30.34})
+        warning.assert_called_once()
+        saved = next(p for p in self.window.data_manager.current_data if p["id"] == point_id)
+        self.assertEqual((saved["lat"], saved["lng"]), (59.93, 30.34))
+
+        self.window.process_point_edit(point_id, {"name": "Well moved", "lat": 60.12, "lng": 31.45})
+        saved = next(p for p in self.window.data_manager.current_data if p["id"] == point_id)
+        self.assertEqual((saved["name"], saved["lat"], saved["lng"]), ("Well moved", 60.12, 31.45))
+
+    def test_point_draft_persists_across_reopen_and_clears_on_save(self):
+        self.window.add_point(59.93, 30.34)
+        self.window.dialog_window.save_draft({"name": "Draft well", "lat": "59.95", "lng": "30.36"})
+        self.window.dialog_window.close()
+
+        self.window.enable_add_point_mode()
+        self.window.add_point(59.93, 30.34)
+        self.assertEqual(self.window.dialog_window.form_draft["name"], "Draft well")
+        self.window.process_point_data(59.95, 30.36, {"name": "Draft well", "lat": 59.95, "lng": 30.36})
+
+        self.window.add_point(59.93, 30.34)
+        self.assertIsNone(self.window.dialog_window.form_draft)
+
 
 if __name__ == "__main__":
     unittest.main()

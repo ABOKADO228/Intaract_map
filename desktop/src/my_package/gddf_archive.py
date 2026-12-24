@@ -102,7 +102,7 @@ def open_archive_payload(file_path: os.PathLike | str) -> ArchivePayload:
 
         points_file = _find_payload_file(extract_dir)
         files_root = _find_files_root(points_file, extract_dir)
-        if points_file.name == "data.db":
+        if points_file.name.lower() == "data.db":
             return ArchivePayload(raw_points=[], files_root=files_root,
                                   temp_dir=temp_dir, database_path=points_file)
         raw_points = read_gddf_points(str(points_file))
@@ -311,7 +311,7 @@ def _extract_rar(archive_path: Path, target_dir: Path) -> None:
 
 def _find_payload_file(extract_dir: Path) -> Path:
     candidates = sorted(path for path in extract_dir.rglob("*") if path.is_file()
-                        and (path.name == "data.db" or path.suffix.lower() == ".gddf")
+                        and (path.name.lower() == "data.db" or path.suffix.lower() == ".gddf")
                         and FILES_DIR_NAME not in path.relative_to(extract_dir).parent.parts)
     if len(candidates) == 1:
         return candidates[0]

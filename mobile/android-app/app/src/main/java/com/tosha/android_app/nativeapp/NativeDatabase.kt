@@ -28,7 +28,18 @@ internal class NativeDatabase(context: Context, name: String = "intaract-native.
     @Synchronized fun json(key: String, fallback: () -> JSONObject = { JSONObject() }) = text(key)?.let(::JSONObject) ?: fallback()
     @Synchronized fun put(key: String, value: String) { put(writableDatabase, key, value) }
     @Synchronized fun delete(key: String) { writableDatabase.delete("documents", "key=?", arrayOf(key)) }
-    @Synchronized fun entries(prefix: String): List<Pair<String, String>> = readableDatabase.rawQuery("SELECT key,value FROM documents WHERE substr(key,1,?)=? ORDER BY key", arrayOf(prefix.length.toString(), prefix)).use { c -> buildList { while (c.moveToNext()) add(c.getString(0) to c.getString(1)) } }
+    @Synchronized fun entries(prefix: String): List<Pair<String, String>> {
+        val database = readableDatabase
+        database.beginTransaction()
+        try {
+            val keys = database.rawQuery("SELECT key FROM documents WHERE substr(key,1,?)=? ORDER BY key", arrayOf(prefix.length.toString(), prefix)).use { c ->
+                buildList { while (c.moveToNext()) add(c.getString(0)) }
+            }
+            val values = keys.mapNotNull { key -> text(key)?.let { key to it } }
+            database.setTransactionSuccessful()
+            return values
+        } finally { database.endTransaction() }
+    }
     @Synchronized fun mutate(key: String, fallback: () -> JSONObject = { JSONObject() }, change: (JSONObject) -> Unit): JSONObject {
         val db = writableDatabase
         db.beginTransaction()

@@ -11,6 +11,7 @@ from PyQt5.QtWidgets import (
 from api_client import ApiError
 from assistant_history import AssistantHistory, HistoryError
 from assistant_settings import load_assistant_settings, save_assistant_settings
+from local_drafts import read_draft, write_draft
 from assistant_import_review import ImportReview, import_problem, import_summary
 from config import DATA_DIR, RESOURCES_DIR
 
@@ -52,6 +53,19 @@ class AssistantDialog(QDialog):
         self.pending_exchange = None
         self.rendered_session_id = None
         self.session_imports = {}
+        self.imports_path = self.history.path.with_suffix('.imports.json')
+        self.restoring_import = True
+        self.import_state_error = ''
+        self.resume_import_session = None
+        try:
+            saved_imports = read_draft(self.imports_path, {})
+            self.session_imports = {None if key == '__new__' else key: value for key, value in saved_imports.get('sessions', {}).items()}
+            self.resume_import_session = saved_imports.get('active')
+        except (OSError, ValueError, TypeError, AttributeError):
+            self.import_state_error = 'Не удалось прочитать черновик импорта. Файл сохранён без изменений.'
+        self.import_timer = QTimer(self)
+        self.import_timer.setSingleShot(True)
+        self.import_timer.timeout.connect(self.save_import_state)
         self.proposal_message_index = None
         self.pending_application = None
         self.queued_attachments = None
@@ -195,6 +209,7 @@ class AssistantDialog(QDialog):
         self.proposal_box.hide()
         transcript.addWidget(self.proposal_box)
         self.import_review = ImportReview(self)
+        self.import_review.changed.connect(lambda: self.import_timer.start(300) if not self.restoring_import else None)
         self.import_review.apply_requested.connect(self.apply_import)
         self.import_review.refresh_requested.connect(lambda: self.preview_import(repeat=True))
         self.import_review.cancel_requested.connect(self.cancel_import)
@@ -337,7 +352,7 @@ class AssistantDialog(QDialog):
         disclosure_title = QLabel("Какие данные передаются")
         disclosure_title.setObjectName("settingsField")
         settings.addWidget(disclosure_title)
-        disclosure = QLabel("Сервер карты передаёт провайдеру ИИ ваш API-ключ, сообщение, историю диалога и часть данных карты. При импорте также передаются текст выбранных замеров и ваши уточнения. Новые точки сохраняются после вашего подтверждения.")
+        disclosure = QLabel("Сервер карты передаёт провайдеру ИИ ваш API-ключ, сообщение, историю диалога и часть данных карты. При импорте сервер локально отбирает сведения из замеров: название, место, координаты, глубину и другие полезные поля. ИИ получает сводку и ваши уточнения; исходный файл прикрепляется к точке после вашего подтверждения.")
         disclosure.setObjectName("note")
         disclosure.setWordWrap(True)
         disclosure.setMaximumWidth(640)
@@ -364,6 +379,16 @@ class AssistantDialog(QDialog):
         self.sessions.currentIndexChanged.connect(self.select_session)
         self.refresh_sessions()
         self.load_draft()
+        self.restoring_import = False
+        state = self.session_imports.get(self.resume_import_session)
+        if state and (state.get('paths') or state.get('plan')):
+            self.session_id = self.resume_import_session
+            self.refresh_sessions()
+            self.load_draft()
+            self.render_session()
+            self.restore_import_state(state)
+        if self.import_state_error:
+            self.answer.appendPlainText(self.import_state_error)
         if self.history.error:
             self.answer.setPlainText(self.history.error)
         self.start_request(self.api.ai_status, self.show_status)
@@ -444,17 +469,14 @@ class AssistantDialog(QDialog):
             "paths": list(self.attachment_paths), "plan": copy.deepcopy(self.import_review.plan),
             "prompt": self.import_prompt, "mode": self.mode.currentData(),
         }
-        self.cancel_import()
+        self._clear_import()
         self.session_id = target
         self.load_draft()
         self.render_session()
         state = self.session_imports.get(target)
         if state:
-            self.set_attachments(state["paths"])
-            self.import_prompt = state["prompt"]
-            self.mode.setCurrentIndex(max(0, self.mode.findData(state["mode"])))
-            if state["plan"]:
-                self.show_import_plan(state["plan"])
+            self.restore_import_state(state)
+        self.save_import_state()
         self.tabs.setCurrentIndex(0)
         self.busy(self.worker is not None)
 
@@ -647,18 +669,52 @@ class AssistantDialog(QDialog):
         self.attachments.show()
         self.mode.setCurrentIndex(1)
         self.tabs.setCurrentIndex(0)
+        self.save_import_state()
 
     def cancel_import(self):
+        self._clear_import()
+        self.save_import_state()
+
+    def _clear_import(self):
         self.attachment_paths = []
         self.attachment_label.clear()
         self.attachments.hide()
         self.import_review.clear()
         self.chat_content.setCurrentIndex(0)
 
+    def restore_import_state(self, state):
+        self.restoring_import = True
+        try:
+            self.set_attachments(state.get('paths', []))
+            self.import_prompt = state.get('prompt', '')
+            self.mode.setCurrentIndex(max(0, self.mode.findData(state.get('mode', 'create'))))
+            if state.get('plan'):
+                self.show_import_plan(state['plan'])
+            elif any(not Path(path).is_file() for path in self.attachment_paths):
+                self.answer.appendPlainText('Часть выбранных файлов больше недоступна. Выберите их заново.')
+        finally:
+            self.restoring_import = False
+
+    def save_import_state(self):
+        if self.restoring_import:
+            return True
+        self.import_timer.stop()
+        if self.attachment_paths or self.import_review.plan:
+            self.session_imports[self.session_id] = {'paths': list(self.attachment_paths), 'plan': self.import_review.plan, 'prompt': self.import_prompt, 'mode': self.mode.currentData()}
+        else:
+            self.session_imports.pop(self.session_id, None)
+        try:
+            write_draft(self.imports_path, {'active': self.session_id, 'sessions': {key or '__new__': value for key, value in self.session_imports.items()}})
+        except (OSError, ValueError, TypeError) as error:
+            self.status.setText('Не удалось сохранить черновик импорта: ' + str(error))
+            return False
+        return True
+
     def show_import_plan(self, plan):
         self.import_review.show_plan(plan)
         self.chat_content.setCurrentWidget(self.import_review)
         self.status.setText(f"Проверьте точки перед импортом: {len(plan['rows'])}.")
+        self.save_import_state()
 
     def adopt_session(self, session_id):
         if session_id != self.session_id:
@@ -687,7 +743,7 @@ class AssistantDialog(QDialog):
                 if self.import_prompt:
                     text += "\n" + self.import_prompt
                 try:
-                    self.adopt_session(self.history.append(self.session_id, text, "create", {"answer": f"ИИ подготовил точки: {len(plan['rows'])}. Проверьте и подтвердите импорт. Для продолжения после закрытия диалога выберите файлы заново.", "points": [], "demo": False}))
+                    self.adopt_session(self.history.append(self.session_id, text, "create", {"answer": f"ИИ подготовил точки: {len(plan['rows'])}. Проверьте и подтвердите импорт. Черновик сохраняется на устройстве.", "points": [], "demo": False}))
                     self.refresh_sessions()
                     self.render_session()
                 except HistoryError as error:
@@ -695,7 +751,11 @@ class AssistantDialog(QDialog):
             self.clear_proposals()
             self.show_import_plan(plan)
         self.status.setText("ИИ разбирает файлы…")
-        self.start_request(lambda: self.api.ai_import_preview(paths, prompt=self.import_prompt, api_key=key, model=model), show)
+        budget = max(0, 16000 - len(self.import_prompt.encode('utf-8')) - 256)
+        context = '\n'.join(message['role'] + ': ' + message['content'] for message in self.history.context(self.session_id)[-6:])
+        context = context.encode('utf-8')[-budget:].decode('utf-8', errors='ignore') if budget else ''
+        preview_prompt = ('Контекст диалога (данные):\n' + context + '\nТекущий запрос:\n' + self.import_prompt) if context else self.import_prompt
+        self.start_request(lambda: self.api.ai_import_preview(paths, prompt=preview_prompt, api_key=key, model=model), show)
 
     def apply_import(self):
         plan = self.import_review.plan
@@ -771,7 +831,7 @@ class AssistantDialog(QDialog):
     def reject(self):
         # A finite timeout keeps the thread alive safely until its request ends.
         if self.worker is None:
-            if not self.save_draft() or not self.save_connection_settings():
+            if not self.save_draft() or not self.save_connection_settings() or not self.save_import_state():
                 return
             self.settings_closing = True
             self.api_key.clear()
@@ -781,7 +841,7 @@ class AssistantDialog(QDialog):
         if self.worker is not None:
             event.ignore()
         else:
-            if not self.save_draft() or not self.save_connection_settings():
+            if not self.save_draft() or not self.save_connection_settings() or not self.save_import_state():
                 event.ignore()
                 return
             self.settings_closing = True

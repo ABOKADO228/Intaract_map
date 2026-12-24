@@ -33,6 +33,15 @@ function cancelForm() {
     if (dialogBridge && !submitting) dialogBridge.cancel();
 }
 
+function collectPointDraft() {
+    const data = {};
+    ['name','lat','lng','deep','filters','debit','comments','color'].forEach(function(key) { data[key] = document.getElementById(key).value; });
+    return Object.assign(data, {files:selectedFiles, existingFileNames:existingFiles});
+}
+function savePointDraft() {
+    if (dialogBridge && typeof dialogBridge.saveDraft === 'function' && !submitting) dialogBridge.saveDraft(JSON.stringify(collectPointDraft()));
+}
+
 function escapeHtml(unsafe) {
     return String(unsafe || '')
         .replace(/&/g, "&amp;")
@@ -53,6 +62,16 @@ document.addEventListener("DOMContentLoaded", function() {
 
     applyInitialData();
     const coords = window.formCoordinates;
+    if (Array.isArray(coords)) ['lat','lng'].forEach(function(key,index) { document.getElementById(key).value = coords[index] === null ? '' : coords[index]; });
+    if (window.initialPointDraft) {
+        const draft = window.initialPointDraft;
+        ['name','lat','lng','deep','filters','debit','comments','color'].forEach(function(key) { if (draft[key] !== undefined) document.getElementById(key).value = draft[key]; });
+        selectedFiles = draft.files || [];
+        existingFiles = draft.existingFileNames || [];
+        setFormColor(draft.color);
+        updateFileList();
+    }
+    if (window.initialDraftError) { showFormMessage(window.initialDraftError); }
     if (Array.isArray(coords) && coords.length === 2 && coords.every(value => value !== null && value !== '' && Number.isFinite(Number(value)))) {
         const label = document.getElementById('form-coordinates');
         label.textContent = coords.map(value => Number(value).toFixed(6)).join(', ');
@@ -99,9 +118,10 @@ function applyInitialData() {
 document.querySelectorAll('.color-option').forEach(function(option) {
     option.addEventListener('click', function() {
         setFormColor(this.getAttribute('data-color'));
+        savePointDraft();
     });
 });
-document.getElementById('customColor').addEventListener('input', function() { setFormColor(this.value); });
+document.getElementById('customColor').addEventListener('input', function() { setFormColor(this.value); savePointDraft(); });
 document.getElementById('cancel-btn').addEventListener('click', cancelForm);
 document.addEventListener('keydown', function(event) {
     if (event.key === 'Escape') cancelForm();
@@ -145,6 +165,7 @@ function handleFiles(files) {
                 fileData: e.target.result
             });
             updateFileList();
+            savePointDraft();
         };
         reader.onerror = function() { showFormMessage('Не удалось прочитать файл: ' + file.name); };
         reader.onloadend = function() { pendingFileReads--; refreshSubmitState(); };
@@ -162,7 +183,7 @@ function updateFileList() {
         header.textContent = 'Сохранённые файлы';
         fileList.appendChild(header);
 
-        existingFiles.forEach(function(fileName) {
+        existingFiles.forEach(function(fileName, index) {
             const safeName = escapeHtml(fileName);
             const fileItem = document.createElement('div');
             fileItem.className = 'file-item existing';
@@ -170,6 +191,12 @@ function updateFileList() {
                 <span class="file-name" title="${safeName}">${safeName}</span>
                 <span class="file-status">Сохранён</span>
             `;
+            const remove = document.createElement('button');
+            remove.type = 'button';
+            remove.textContent = '×';
+            remove.setAttribute('aria-label', 'Открепить файл ' + fileName);
+            remove.addEventListener('click', function() { existingFiles.splice(index, 1); updateFileList(); savePointDraft(); });
+            fileItem.appendChild(remove);
             fileList.appendChild(fileItem);
         });
     }
@@ -200,6 +227,7 @@ function updateFileList() {
             const index = parseInt(this.getAttribute('data-index'));
             selectedFiles.splice(index, 1);
             updateFileList();
+            savePointDraft();
         });
     });
 }
@@ -215,6 +243,8 @@ document.getElementById('pointForm').addEventListener('submit', function(e) {
     }
 
     const formData = {
+        lat: Number(document.getElementById('lat').value.trim().replace(',', '.')),
+        lng: Number(document.getElementById('lng').value.trim().replace(',', '.')),
         name: document.getElementById('name').value,
         deep: document.getElementById('deep').value,
         filters: document.getElementById('filters').value,
@@ -225,6 +255,11 @@ document.getElementById('pointForm').addEventListener('submit', function(e) {
         existingFileNames: existingFiles,
         id: initialFormData && initialFormData.id ? initialFormData.id : null
     };
+
+    if (!document.getElementById('lat').value.trim() || !document.getElementById('lng').value.trim() || !Number.isFinite(formData.lat) || !Number.isFinite(formData.lng) || Math.abs(formData.lat) > 90 || Math.abs(formData.lng) > 180) {
+        showFormMessage('Укажите числовые координаты WGS84.');
+        return;
+    }
 
     // Проверка обязательных полей
     if (!formData.name.trim()) {
@@ -247,4 +282,7 @@ document.getElementById('pointForm').addEventListener('submit', function(e) {
         showFormMessage('Не удалось сохранить точку. Повторите попытку.');
     }
 });
+
+document.getElementById('pointForm').addEventListener('input', savePointDraft);
+document.getElementById('pointForm').addEventListener('change', savePointDraft);
 

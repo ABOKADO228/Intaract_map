@@ -44,15 +44,87 @@ internal class NativeRepository(val context: Context, val db: NativeDatabase) {
         db.mutate(pointKey(server), PointDocument::empty) { count = PointDocument.recolor(it, ids, color) }
         return count
     }
+    fun deletePoints(server: String, ids: Set<String>): Int {
+        var count = 0
+        db.mutate(pointKey(server), PointDocument::empty) { count = PointDocument.deleteAll(it, ids) }
+        return count
+    }
+    fun filesDirectory(): File = File(context.filesDir, "native-files")
+    private fun writeFileAtomically(target: File, data: ByteArray) {
+        target.parentFile?.let { check(it.isDirectory || it.mkdirs()) { "Не удалось создать папку для вложений" } }
+        val atomic = AtomicFile(target)
+        val stream = atomic.startWrite()
+        try { stream.write(data); atomic.finishWrite(stream) }
+        catch (e: Exception) { atomic.failWrite(stream); throw e }
+    }
+    fun contentAddressedName(name: String, data: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        val prefix = digest.take(24) + "_"
+        val cleaned = name.replace('\\', '/').substringAfterLast('/').trim().filter { !it.isISOControl() && it != ':' }
+        val base = cleaned.takeIf { it.isNotEmpty() && it != "." && it != ".." } ?: "file"
+        if (base.startsWith(prefix) && base.toByteArray(Charsets.UTF_8).size <= 255) {
+            return PointDocument.validateFileName(base)
+        }
+        val suffix = trimUtf8Tail(base, 255 - prefix.length)
+        return PointDocument.validateFileName(prefix + suffix)
+    }
+    private fun trimUtf8Tail(value: String, maxBytes: Int): String {
+        val bytes = value.toByteArray(Charsets.UTF_8)
+        if (bytes.size <= maxBytes) return value
+        var start = bytes.size - maxBytes
+        while (start < bytes.size && (bytes[start].toInt() and 0xC0) == 0x80) start++
+        return String(bytes, start, bytes.size - start, Charsets.UTF_8).ifEmpty { "file" }
+    }
+    fun stageAttachment(server: String, name: String, data: ByteArray): String {
+        val safeName = contentAddressedName(name, data)
+        val target = File(filesDirectory(), safeName)
+        if (!target.isFile || !target.readBytes().contentEquals(data)) {
+            writeFileAtomically(target, data)
+        }
+        db.mutate(pointKey(server), PointDocument::empty) { PointDocument.queueUpload(it, safeName) }
+        return safeName
+    }
+    fun ensureAttachment(server: String, token: String, name: String): File {
+        PointDocument.validateFileName(name)
+        val local = File(filesDirectory(), name)
+        if (local.isFile) return local
+        val data = NativeApi(server, token).downloadFile(name) ?: error("Вложение не найдено на сервере: $name")
+        writeFileAtomically(local, data)
+        return local
+    }
     @Synchronized fun sync(server: String, password: String) {
         val api = NativeApi(server, password)
         api.request("/health")
         val d = points(server)
+        for (name in PointDocument.pendingUploads(d)) {
+            PointDocument.validateFileName(name)
+            val local = File(filesDirectory(), name)
+            if (local.isFile) {
+                val saved = api.uploadFile(name, local.readBytes())
+                require(saved == name) { "Конфликт имени вложения. Локальная копия сохранена." }
+            } else {
+                val referenced = d.getJSONObject("pending").items().any { (_, raw) ->
+                    val point = (raw as JSONObject).nullableObject("point") ?: return@any false
+                    name in pointFileNames(point)
+                }
+                require(!referenced) { "Не найдено локальное вложение. Очередь сохранена: $name" }
+            }
+            db.mutate(pointKey(server), PointDocument::empty) { PointDocument.completeUpload(it, name) }
+        }
         val ids = (d.getJSONObject("pending").keys().asSequence() + d.getJSONObject("outbox").keys().asSequence()).toSet()
         for (id in ids) {
             var sent: JSONObject? = null
             db.mutate(pointKey(server), PointDocument::empty) { sent = PointDocument.prepare(it, id) }
             val change = sent ?: continue
+            change.nullableObject("point")?.let { point ->
+                for (name in pointFileNames(point)) {
+                    val local = File(filesDirectory(), PointDocument.validateFileName(name))
+                    if (local.isFile) {
+                        val saved = api.uploadFile(name, local.readBytes())
+                        require(saved == name) { "Конфликт имени вложения. Локальная копия сохранена." }
+                    }
+                }
+            }
             val result = api.request("/sync", change) as JSONObject
             db.mutate(pointKey(server)) { PointDocument.acknowledge(it, change, result) }
         }
@@ -132,22 +204,35 @@ internal class NativeRepository(val context: Context, val db: NativeDatabase) {
         val name = MessageDigest.getInstance("SHA-256").digest(id.toByteArray()).joinToString("") { "%02x".format(it) }
         return File(context.filesDir, "native-areas/$name")
     }
+    private fun writeAreaTiles(directory: File, entries: List<Pair<String, String>>) {
+        for ((key, data) in entries) {
+            require(Regex("\\d{1,2}/\\d{1,7}/\\d{1,7}").matches(key)) { "Некорректный адрес офлайн-тайла" }
+            val target = File(directory, "$key.pbf")
+            if (!target.isFile) {
+                target.parentFile?.mkdirs()
+                val temp = File(target.parentFile, target.name + ".tmp")
+                temp.writeBytes(Base64.decode(data, Base64.DEFAULT))
+                check(temp.renameTo(target)) { "Не удалось сохранить офлайн-тайл" }
+            }
+        }
+    }
     fun materializeAreas(server: String) {
         for (area in areas(server)) {
             val id = area.getString("id")
             val tiles = area.opt("tiles")
+            val legacyTiles = if (tiles is JSONObject) emptyList() else db.entries("native.tile:$id:")
             val entries = if (tiles is JSONObject) tiles.items().map { it.first to it.second.toString() }
-                else db.entries("native.tile:$id:").map { it.first.removePrefix("native.tile:$id:") to it.second }
-            for ((key, data) in entries) {
-                require(Regex("\\d{1,2}/\\d{1,7}/\\d{1,7}").matches(key)) { "Некорректный адрес офлайн-тайла" }
-                val target = File(areaDirectory(id), "$key.pbf")
-                if (!target.isFile) {
-                    target.parentFile?.mkdirs()
-                    val temp = File(target.parentFile, target.name + ".tmp")
-                    temp.writeBytes(Base64.decode(data, Base64.DEFAULT))
-                    check(temp.renameTo(target)) { "Не удалось сохранить офлайн-тайл" }
-                }
+                else legacyTiles.map { it.first.removePrefix("native.tile:$id:") to it.second }
+            if (entries.isEmpty()) continue
+            writeAreaTiles(areaDirectory(id), entries)
+            // Compact legacy area rows to metadata-only after materializing tiles to disk.
+            if (tiles is JSONObject) {
+                val compact = area.copyJson()
+                compact.remove("tiles")
+                compact.put("tileCount", entries.size)
+                db.put("native.area:$id", compact.toString())
             }
+            legacyTiles.forEach { db.delete(it.first) }
         }
     }
     fun downloadArea(server: String, password: String, name: String, bounds: JSONArray) {
@@ -155,10 +240,25 @@ internal class NativeRepository(val context: Context, val db: NativeDatabase) {
         require(data.getInt("maxZoom") == 14 && data.getJSONObject("tiles").length() <= 128 && data.getLong("bytes") <= 15 * 1048576) { "Некорректный пакет карты" }
         val id = newId()
         val tiles = data.getJSONObject("tiles")
-        data.put("id", id).put("server", server).put("name", name.ifBlank { "Моя область" }).put("savedAt", System.currentTimeMillis())
-        // A complete package is committed in one SQLite transaction.
-        db.put("native.area:$id", data.toString())
-        try { materializeAreas(server) } catch (e: Exception) { db.delete("native.area:$id"); throw e }
+        val entries = tiles.items().map { it.first to it.second.toString() }
+        val directory = areaDirectory(id)
+        try {
+            writeAreaTiles(directory, entries)
+            val metadata = JSONObject()
+                .put("id", id)
+                .put("server", server)
+                .put("name", name.ifBlank { "Моя область" })
+                .put("bounds", data.optJSONArray("bounds") ?: bounds)
+                .put("maxZoom", data.getInt("maxZoom"))
+                .put("bytes", data.getLong("bytes"))
+                .put("tileCount", entries.size)
+                .put("savedAt", System.currentTimeMillis())
+            db.put("native.area:$id", metadata.toString())
+        } catch (e: Exception) {
+            db.delete("native.area:$id")
+            directory.deleteRecursively()
+            throw e
+        }
     }
     fun removeArea(id: String) {
         db.delete("native.area:$id")

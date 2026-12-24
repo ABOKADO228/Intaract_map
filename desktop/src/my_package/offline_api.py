@@ -5,6 +5,7 @@ import json
 import math
 import os
 import threading
+import unicodedata
 import uuid
 from pathlib import Path
 
@@ -14,8 +15,26 @@ from document_lock import DocumentLock
 _CURRENT = object()
 
 
+def _validate_point(point_id, point):
+    if not isinstance(point_id, str) or not point_id or len(point_id.encode('utf-8')) > 255:
+        raise ApiError("Некорректный идентификатор точки (до 255 байт).")
+    if point is None:
+        return
+    lat, lng = point.get('lat'), point.get('lng')
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (lat, lng)) or not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        raise ApiError("Проверьте координаты точки.")
+    for name in (point.get('fileNames') or []) + ([point['fileName']] if point.get('fileName') else []):
+        _file_name(name)
+
+
 def _file_name(name):
-    if not isinstance(name, str) or not name or len(name.encode('utf-8')) > 255 or name in ('.', '..') or any(ord(c) < 32 or ord(c) == 127 or c in '/\\:' for c in name):
+    if (
+        not isinstance(name, str)
+        or not name
+        or len(name.encode('utf-8')) > 255
+        or name in ('.', '..')
+        or any(unicodedata.category(c) == 'Cc' or c in '/\\:' for c in name)
+    ):
         raise ApiError("Некорректное имя вложения.")
     return name
 
@@ -75,12 +94,33 @@ class OfflineApi:
             return copy.deepcopy(list(self.state["points"].values()))
 
     def _change(self, point_id, point, original=_CURRENT):
-        if point is not None:
-            lat, lng = point.get('lat'), point.get('lng')
-            if not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (lat, lng)) or not (-90 <= lat <= 90 and -180 <= lng <= 180):
-                raise ApiError("Проверьте координаты точки.")
-            for name in (point.get('fileNames') or []) + ([point['fileName']] if point.get('fileName') else []):
-                _file_name(name)
+        # Older versions could queue IDs/records that the server cannot accept. Allow cancelling them.
+        if point is None:
+            with self.lock:
+                state = copy.deepcopy(self.state)
+                old = state["pending"].get(point_id)
+                invalid_queued = False
+                if isinstance(point_id, str) and len(point_id.encode('utf-8')) > 255:
+                    invalid_queued = True
+                elif old is not None:
+                    try:
+                        _validate_point(point_id, old.get("point"))
+                        if old.get("base") is not None:
+                            _validate_point(point_id, old.get("base"))
+                    except ApiError:
+                        invalid_queued = True
+                if invalid_queued:
+                    state['pending'].pop(point_id, None)
+                    state['outbox'].pop(point_id, None)
+                    state['points'].pop(point_id, None)
+                    self._commit(state)
+                    return
+                if old is not None and old.get("base") is None and point_id not in state["outbox"]:
+                    state['pending'].pop(point_id, None)
+                    state['points'].pop(point_id, None)
+                    self._commit(state)
+                    return
+        _validate_point(point_id, point)
         with self.lock:
             state = copy.deepcopy(self.state)
             old = state["pending"].get(point_id)
@@ -131,19 +171,29 @@ class OfflineApi:
 
     def import_points(self, points):
         from point_utils import point_identity_key
-        existing = self.list_points()
-        ids = {p["id"] for p in existing}
-        keys = {point_identity_key(p) for p in existing}
-        accepted = []
-        for point in points:
-            point = dict(point)
-            point.setdefault("id", str(uuid.uuid4()))
-            key = point_identity_key(point)
-            if point["id"] in ids or key in keys:
-                continue
-            accepted.append(self.create_point(point))
-            ids.add(point["id"])
-            keys.add(key)
+        with self.lock:
+            state = copy.deepcopy(self.state)
+            ids = set(state['points'])
+            keys = {point_identity_key(p) for p in state['points'].values()}
+            accepted = []
+            for raw in points:
+                point = copy.deepcopy(raw)
+                point.setdefault("id", str(uuid.uuid4()))
+                _validate_point(point['id'], point)
+                key = point_identity_key(point)
+                if point['id'] in ids or key in keys or point['id'] in state['pending']:
+                    continue
+                pid = point['id']
+                state['points'][pid] = point
+                state['pending'][pid] = {'id': str(uuid.uuid4()), 'point_id': pid, 'base': None, 'point': point}
+                for name in point.get('fileNames') or []:
+                    if (self.directory / 'files' / name).is_file() and name not in state['uploads']:
+                        state['uploads'].append(name)
+                accepted.append(point)
+                ids.add(pid)
+                keys.add(key)
+            if accepted:
+                self._commit(state)
         return accepted
 
     def upload_file(self, name, data):
@@ -325,3 +375,18 @@ class OfflineApi:
         if not self.online or self.pending_count:
             raise ApiError('Сначала завершите синхронизацию. Для экспорта локальных данных без сети выберите ZIP/GDDF.')
         return self.remote.export_legacy_archive()
+
+    def import_legacy_archive(self, database, files):
+        self.sync()
+        if not self.online or self.pending_count:
+            raise ApiError('Сначала завершите синхронизацию. Для импорта старого ZIP нужна связь с сервером.')
+        result = self.remote.import_legacy_archive(database, files)
+        # Hydrate the acknowledged import before returning to the map or allowing an export.
+        with self.lock:
+            state = copy.deepcopy(self.state)
+            for point in result.get('points', []):
+                _validate_point(point.get('id'), point)
+                if point['id'] not in state['pending']:
+                    state['points'][point['id']] = copy.deepcopy(point)
+            self._commit(state)
+        return result

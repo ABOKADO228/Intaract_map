@@ -932,6 +932,14 @@ class MapApp(QMainWindow):
         self.edit_dialog.show()
 
     def process_point_data(self, lat, lng, data):
+        lat, lng = data.get('lat', lat), data.get('lng', lng)
+        try:
+            lat, lng = float(lat), float(lng)
+            if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+                raise ValueError()
+        except (ValueError, TypeError):
+            QMessageBox.warning(self, 'Координаты', 'Проверьте координаты WGS84.')
+            return
         new_point = {
             "lat": lat,
             "lng": lng,
@@ -979,6 +987,7 @@ class MapApp(QMainWindow):
         self.point_dialog_was_saved = True
         self.points = self.data_manager.current_data
         if self.dialog_window is not None:
+            self.dialog_window.clear_draft()
             self.dialog_window.close()
 
     def focus_map_on(self, lat, lng):
@@ -1020,12 +1029,14 @@ class MapApp(QMainWindow):
             return
 
         combined_files = (
-            (data.get("existingFileNames") or point.get("fileNames") or [])
+            (data.get("existingFileNames", point.get("fileNames")) or [])
             + data.get("fileNames", [])
         )
 
         updated_point = {
             **point,
+            "lat": data.get("lat", point['lat']),
+            "lng": data.get("lng", point['lng']),
             "name": data.get("name", point.get("name")),
             "deep": data.get("deep", point.get("deep")),
             "filters": data.get("filters", point.get("filters")),
@@ -1037,6 +1048,13 @@ class MapApp(QMainWindow):
         updated_point["fileName"] = (
             updated_point.get("fileNames", [""])[0] if updated_point.get("fileNames") else ""
         )
+        try:
+            updated_point['lat'], updated_point['lng'] = float(updated_point['lat']), float(updated_point['lng'])
+            if not (-90 <= updated_point['lat'] <= 90 and -180 <= updated_point['lng'] <= 180):
+                raise ValueError()
+        except (ValueError, TypeError):
+            QMessageBox.warning(self, 'Координаты', 'Проверьте координаты WGS84.')
+            return
 
         try:
             updated = self.data_manager.update_point(point_id, updated_point)
@@ -1053,6 +1071,7 @@ class MapApp(QMainWindow):
                 f"Данные точки '{saved_point.get('name')}' обновлены"
             )
             if self.edit_dialog is not None:
+                self.edit_dialog.clear_draft()
                 self.edit_dialog.close()
         else:
             QMessageBox.warning(self, "Редактирование", "Не удалось обновить точку")

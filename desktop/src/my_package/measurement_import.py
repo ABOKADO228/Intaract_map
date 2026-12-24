@@ -1,4 +1,4 @@
-"""Measurement file selection only. Content is interpreted exclusively by the AI assistant."""
+"""Measurement file selection; the server prepares a local summary for the AI assistant."""
 from pathlib import Path
 
 SUPPORTED_MEASUREMENT_SUFFIXES = {".gis", ".las", ".car"}

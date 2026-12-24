@@ -1,5 +1,9 @@
 package com.tosha.android_app.nativeapp
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +20,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
@@ -23,9 +28,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.nio.charset.Charset
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -37,7 +45,10 @@ internal fun NativeApp(vm: NativeViewModel) {
     val snackbar = remember { SnackbarHostState() }
     val sheetScroll = rememberScrollState()
     LaunchedEffect(screen) { sheetScroll.scrollTo(0) }
+    LaunchedEffect(screen, state.authenticated) { if (screen == "assistant" && state.authenticated) vm.refreshAiStatus() }
+    val context = LocalContext.current
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) vm.chooseFiles(it) }
+    val pointFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { if (it.isNotEmpty()) vm.attachPointFiles(it) }
     val close = { screen = "map" }
     fun openPoint(p: JSONObject?) {
         val current = state.mapDraft.nullableObject("point")
@@ -154,6 +165,23 @@ internal fun NativeApp(vm: NativeViewModel) {
                         if (point == null) Text("Нет черновика") else {
                             for ((key, label) in pointLabels) Field(label, point.textValue(key), numeric = key in listOf("lat", "lng"), enabled = !state.busy) { vm.pointField(key, it) }
                             PointColorPicker(point.optString("color", DEFAULT_POINT_COLOR), !state.busy) { vm.pointField("color", it) }
+                            val files = pointFileNames(point)
+                            HorizontalDivider()
+                            Text("Вложения (${files.size})", style = MaterialTheme.typography.titleSmall)
+                            if (files.isEmpty()) {
+                                Text("Файлы не прикреплены", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            } else {
+                                for (fileName in files) {
+                                    OutlinedCard(Modifier.fillMaxWidth()) {
+                                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(fileName, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                                            TextButton(onClick = { vm.openPointAttachment(fileName) { file, name -> openLocalAttachment(context, file, name, vm) } }, enabled = !state.busy) { Text("Открыть") }
+                                            TextButton(onClick = { vm.removePointAttachment(fileName) }, enabled = !state.busy) { Text("Убрать") }
+                                        }
+                                    }
+                                }
+                            }
+                            OutlinedButton(onClick = { pointFilePicker.launch(arrayOf("*/*")) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("Прикрепить файлы") }
                             Text("Черновик сохраняется при вводе", style = MaterialTheme.typography.bodySmall)
                             Button(onClick = { vm.savePoint(close) }, enabled = !state.busy && validPointColor(point.optString("color", DEFAULT_POINT_COLOR)), modifier = Modifier.fillMaxWidth()) { Text("Сохранить точку") }
                             TextButton(onClick = { vm.updateMap(JSONObject().put("editorOpen", false)); close() }) { Text("Свернуть черновик") }
@@ -161,7 +189,7 @@ internal fun NativeApp(vm: NativeViewModel) {
                             if (point.optString("id").isNotBlank()) TextButton(onClick = { confirm = "Удалить точку?" to { vm.deletePoint(close) } }, enabled = !state.busy) { Text("Удалить точку") }
                         }
                     }
-                    "points" -> PointsScreen(state, { point -> vm.focusPoint(point); close() }, { point -> openPoint(point) }, vm::colorPoints)
+                    "points" -> PointsScreen(state, { point -> vm.focusPoint(point); close() }, { point -> openPoint(point) }, vm::colorPoints, vm::deletePoints) { question, action -> confirm = question to action }
                     "maps" -> {
                         Text(if (state.online) "На связи" else "Офлайн: изменения сохраняются на устройстве")
                         if (state.syncError.isNotBlank()) Text(state.syncError, style = MaterialTheme.typography.bodySmall)
@@ -199,9 +227,10 @@ internal fun NativeApp(vm: NativeViewModel) {
                             "Настройки" -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                                 Field("Модель (необязательно)", state.aiDraft.optString("model"), enabled = !state.busy) { vm.updateAi("model", it) }
                                 Field("API-ключ", state.aiDraft.optString("apiKey"), secret = true, enabled = !state.busy) { vm.updateAi("apiKey", it) }
+                                if (state.aiProvider.isNotBlank()) Text("Провайдер: ${state.aiProvider}", style = MaterialTheme.typography.bodySmall)
                                 Toggle("Запомнить API-ключ на устройстве", state.aiDraft.optBoolean("rememberApiKey")) { vm.updateAi("rememberApiKey", it) }
                                 Text("Для работы нужен API-ключ. Пустая модель использует настройку сервера.", style = MaterialTheme.typography.bodySmall)
-                                Text("Запрос, история и текст файлов передаются провайдеру через сервер карты. Ключ сохраняется на устройстве только по галочке, без шифрования.", style = MaterialTheme.typography.bodySmall)
+                                Text("Запрос, история и сводки файлов передаются провайдеру через сервер карты. Сервер локально отбирает полезные поля замеров и исключает таблицы кривых. Ключ сохраняется на устройстве только по галочке, без шифрования.", style = MaterialTheme.typography.bodySmall)
                                 OutlinedButton(onClick = { screen = "connection" }, enabled = !state.busy) { Text("Подключение к серверу") }
                             }
                             "История" -> Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -226,7 +255,53 @@ internal fun NativeApp(vm: NativeViewModel) {
             }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = MaterialTheme.colorScheme.surface) { pageContent() }
         }
         SnackbarHost(snackbar, Modifier.align(if (fullPage) Alignment.BottomCenter else Alignment.TopCenter).then(if (fullPage) Modifier.navigationBarsPadding().imePadding() else Modifier.statusBarsPadding().padding(top = 80.dp)).padding(16.dp))
+        state.attachmentPreview?.let { (fileName, previewText) ->
+            AlertDialog(
+                onDismissRequest = vm::dismissAttachmentPreview,
+                title = { Text(fileName, style = MaterialTheme.typography.titleMedium) },
+                text = {
+                    Column(Modifier.heightIn(max = 420.dp).verticalScroll(rememberScrollState())) {
+                        Text(previewText, style = MaterialTheme.typography.bodySmall)
+                    }
+                },
+                confirmButton = { TextButton(onClick = vm::dismissAttachmentPreview) { Text("Закрыть") } },
+            )
+        }
         confirm?.let { (message, action) -> AlertDialog(onDismissRequest = { confirm = null }, text = { Text(message) }, confirmButton = { TextButton(onClick = { confirm = null; action() }) { Text("Подтвердить") } }, dismissButton = { TextButton(onClick = { confirm = null }) { Text("Отмена") } }) }
+        }
+    }
+}
+
+private val TEXT_ATTACHMENT_EXTENSIONS = setOf("car", "gis", "las", "gddf", "txt", "csv", "json", "log", "md")
+
+private fun openLocalAttachment(context: Context, file: File, displayName: String, vm: NativeViewModel) {
+    val extension = displayName.substringAfterLast('.', "").lowercase()
+    val mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+        ?: if (extension in TEXT_ATTACHMENT_EXTENSIONS) "text/plain" else "*/*"
+    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+    val viewIntent = Intent(Intent.ACTION_VIEW)
+        .setDataAndType(uri, mime)
+        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    try {
+        context.startActivity(viewIntent)
+    } catch (_: ActivityNotFoundException) {
+        if (extension in TEXT_ATTACHMENT_EXTENSIONS || file.length() <= 512 * 1024) {
+            val bytes = file.readBytes()
+            val utf8 = String(bytes, Charsets.UTF_8)
+            val decoded = if ('\uFFFD' in utf8) {
+                runCatching { String(bytes, Charset.forName("windows-1251")) }.getOrDefault(utf8)
+            } else utf8
+            vm.showAttachmentPreview(displayName, decoded.take(100_000))
+        } else {
+            val shareIntent = Intent(Intent.ACTION_SEND)
+                .setType(mime)
+                .putExtra(Intent.EXTRA_STREAM, uri)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            try {
+                context.startActivity(Intent.createChooser(shareIntent, displayName))
+            } catch (_: ActivityNotFoundException) {
+                vm.notice("Нет приложения для открытия файла: $displayName")
+            }
         }
     }
 }
@@ -259,9 +334,16 @@ internal fun NativeApp(vm: NativeViewModel) {
                     if (proposals.isNotEmpty()) {
                         Text("Точек: ${proposals.size}" + when { message.optBoolean("applied") -> " · добавлены"; message.optBoolean("dismissed") -> " · отклонены"; else -> "" }, style = MaterialTheme.typography.labelMedium)
                         if (!message.optBoolean("applied") && !message.optBoolean("dismissed")) {
-                            var expanded by rememberSaveable(sessionId, index) { mutableStateOf(false) }
+                            var expanded by rememberSaveable(sessionId, index) { mutableStateOf(proposals.size <= 3) }
                             TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "Скрыть точки" else "Посмотреть точки") }
-                            if (expanded) for (point in proposals) Text("${point.textValue("name")} · ${point.optDouble("lat")}, ${point.optDouble("lng")} · ${point.textValue("deep")} м", style = MaterialTheme.typography.bodySmall)
+                            if (expanded) for (point in proposals) OutlinedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    for ((key, label) in pointLabels) {
+                                        val value = point.textValue(key)
+                                        Text("$label: ${value.ifBlank { "—" }}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
                             Button(onClick = { vm.applyProposals(sessionId, index) }, enabled = !state.busy) { Text("Добавить на карту") }
                             TextButton(onClick = { vm.discardProposals(sessionId, index) }, enabled = !state.busy) { Text("Не добавлять") }
                         }
@@ -350,7 +432,7 @@ private fun ConnectionFields(state: NativeState, vm: NativeViewModel, onDone: ()
                 }
             }
             if (row.optString("action") in listOf("update", "attach")) {
-                val targets = row.optJSONArray("matches")?.objects().orEmpty().map { it.getString("id") to "${it.optString("name")} · ${it.optDouble("lat")}, ${it.optDouble("lng")}" } +
+                val targets = row.optJSONArray("matches")?.objects().orEmpty().map { candidate -> candidate.getString("id") to (pointLabels.joinToString(" · ") { (key, label) -> "$label: ${candidate.textValue(key)}" } + " · Файлы: ${candidate.optJSONArray("fileNames") ?: JSONArray()}") } +
                     (row.optJSONArray("previous") ?: JSONArray()).let { previous -> (0 until previous.length()).map { previous.getString(it) to "Предыдущая точка ${previous.getString(it).substringAfter(':').toIntOrNull()?.plus(1) ?: previous.getString(it)}" } }
                 var targetMenu by remember { mutableStateOf(false) }
                 Box {
@@ -376,14 +458,7 @@ private fun ConnectionFields(state: NativeState, vm: NativeViewModel, onDone: ()
             }
         } }
     }
-    val approved = rows.isNotEmpty() && rows.all { row ->
-        when (row.optString("action")) {
-            "skip" -> true
-            "attach" -> row.optString("target").isNotBlank()
-            "create", "update" -> row.getJSONObject("point").let { p -> p.opt("lat") is Number && p.opt("lng") is Number && p.optDouble("lat").isFinite() && p.optDouble("lng").isFinite() && p.optDouble("lat") in -90.0..90.0 && p.optDouble("lng") in -180.0..180.0 } && (row.optString("action") == "create" || row.optString("target").isNotBlank())
-            else -> false
-        }
-    }
+    val approved = importPlanProblem(plan) == null
     Button(onClick = vm::applyImport, enabled = !busy && approved, modifier = Modifier.fillMaxWidth()) { Text("Подтвердить импорт") }
     OutlinedButton(onClick = vm::reviewImport, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Проверить дубли") }
     TextButton(onClick = vm::cancelImport, enabled = !busy) { Text("Отменить импорт") }

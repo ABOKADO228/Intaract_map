@@ -30,7 +30,7 @@ Push в `main`, pull request и ручной запуск проверяют с�
 
 ## Проверки и локальная упаковка
 
-- Server: Rust fmt, test и Clippy; Docker Linux amd64; проверка API, sync и повторной отправки изменений с изолированной PostgreSQL.
+- Server: Rust fmt, test и Clippy; Docker Linux amd64; проверка HTTPS через Caddy, sync, повторной отправки и сохранности PostgreSQL/сертификатов после пересоздания; публикация проверенного образа в GHCR при серверном теге.
 - Desktop: Python и JavaScript-тесты; общие ресурсы карты; PyInstaller `onedir`; запуск EXE без сервера. EXE содержит новую иконку, название и версию в свойствах Windows.
 - Mobile: Kotlin unit-тесты, Android lint и нативный Compose/MapLibre APK; React не включается в APK. На `main` и тегах используется release-подпись, в PR — debug без секретов.
 - [Release infrastructure and web checks](workflows/ci-release.yml): тесты независимых версий и упаковки, lint/тесты/build отдельного веб-клиента.
@@ -44,7 +44,7 @@ python scripts/release.py mobile --debug
 python scripts/release.py checksums --component mobile --debug
 ```
 
-Для подписанного APK уберите `--debug`. Для сервера сначала выполните `docker build --platform linux/amd64 --build-arg VERSION=X.Y.Z -t intaract-map-server:X.Y.Z server`, создайте `output/release/server/`, сохраните образ через `docker save -o output/release/server/server-image.tar intaract-map-server:X.Y.Z`, затем выполните `python scripts/release.py server` и `python scripts/release.py checksums --component server`.
+Для подписанного APK уберите `--debug`. Для локальной упаковки конфигурации сервера выполните `python scripts/release.py server` и `python scripts/release.py checksums --component server`. ZIP содержит Compose, Caddyfile и пример `.env`, образ в архив не вкладывается. Workflow серверного тега собирает, проверяет и публикует API в GHCR с тегами `X.Y.Z` и `latest`; ZIP закрепляет `X.Y.Z`. При первой публикации владелец один раз делает GHCR-пакет `intaract-map-server` публичным; проверка анонимного manifest блокирует релиз до этого. Для публикации используется `GITHUB_TOKEN` с `packages: write`, секрет registry на целевой машине не нужен.
 
 Результаты изолированы в `output/release/{mobile,desktop,server}/assets/`. Каталог assets должен содержать файлы только текущей версии; старые сборки предварительно перенесите в другое место. Для пересоздания иконок: `python scripts/build_brand_assets.py` с установленным PyQt5. Исходники SVG и PNG находятся в `assets/branding/`; генератор обновляет Windows ICO, Android legacy/adaptive/monochrome и веб-иконку.
 

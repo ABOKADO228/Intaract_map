@@ -32,6 +32,8 @@ internal data class NativeState(
     val authenticated: Boolean = false, val user: JSONObject = JSONObject(),
     val users: List<JSONObject> = emptyList(),
     val controls: JSONObject = JSONObject().put("addPointGesture", "double_tap"),
+    val aiProvider: String = "",
+    val attachmentPreview: Pair<String, String>? = null,
 )
 
 internal class NativeViewModel @JvmOverloads constructor(app: Application, val db: NativeDatabase = NativeDatabase(app)) : AndroidViewModel(app) {
@@ -283,13 +285,59 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         p.put("color", color)
         for (field in listOf("lat", "lng")) p.put(field, p.get(field).toString().replace(',', '.').toDoubleOrNull() ?: error("Укажите числовые координаты"))
         val id = p.optString("id").takeIf { it.isNotBlank() } ?: newId(); p.put("id", id)
+        val fileNames = pointFileNames(p)
+        p.put("fileNames", JSONArray(fileNames))
+        p.put("fileName", fileNames.firstOrNull() ?: "")
         repo.change(server, p, d.nullableObject("base"), id)
         updateMap(JSONObject().put("point", JSONObject.NULL).put("base", JSONObject.NULL).put("editorOpen", false))
         onDone(); notice("Точка сохранена на устройстве"); sync()
     }
+    fun attachPointFiles(uris: List<Uri>) = operation {
+        require(uris.size in 1..20) { "Выберите до 20 файлов за раз" }
+        val address = server
+        val staged = withContext(Dispatchers.IO) {
+            var total = 0
+            uris.map { uri ->
+                val resolver = getApplication<Application>().contentResolver
+                val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null } ?: "file"
+                val bytes = resolver.openInputStream(uri)?.use { input ->
+                    val result = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
+                    while (true) { val n = input.read(buffer); if (n < 0) break; total += n; require(total <= 24 * 1048576) { "Файлы больше 24 МиБ" }; result.write(buffer, 0, n) }; result.toByteArray()
+                } ?: error("Не удалось прочитать файл")
+                repo.stageAttachment(address, name, bytes)
+            }
+        }
+        val draft = repo.draft(mapKey(server))
+        val point = draft.nullableObject("point")?.copyJson() ?: return@operation
+        val merged = (pointFileNames(point) + staged).distinct()
+        point.put("fileNames", JSONArray(merged)).put("fileName", merged.firstOrNull() ?: "")
+        updateMap(JSONObject().put("point", point))
+        notice("Прикреплено файлов: ${staged.size}")
+    }
+    fun removePointAttachment(name: String) {
+        val draft = repo.draft(mapKey(server))
+        val point = draft.nullableObject("point")?.copyJson() ?: return
+        val remaining = pointFileNames(point).filterNot { it == name }
+        point.put("fileNames", JSONArray(remaining)).put("fileName", remaining.firstOrNull() ?: "")
+        updateMap(JSONObject().put("point", point))
+    }
+    fun openPointAttachment(name: String, onReady: (File, String) -> Unit) = operation {
+        val file = withContext(Dispatchers.IO) { repo.ensureAttachment(server, credentials.optString("serverToken"), name) }
+        onReady(file, name)
+    }
+    fun showAttachmentPreview(name: String, content: String) {
+        mutable.value = mutable.value.copy(attachmentPreview = name to content)
+    }
+    fun dismissAttachmentPreview() {
+        mutable.value = mutable.value.copy(attachmentPreview = null)
+    }
     fun colorPoints(ids: Set<String>, color: String) = operation {
         val count = repo.recolor(server, ids, color)
         publish(); notice("Цвет сохранён на устройстве: $count точек")
+    }
+    fun deletePoints(ids: Set<String>) = operation {
+        val count = repo.deletePoints(server, ids)
+        publish(); notice("Удалено точек на устройстве: $count"); sync()
     }
     fun deletePoint(onDone: () -> Unit) = operation {
         val d = repo.draft(mapKey(server)); val p = d.getJSONObject("point")
@@ -339,6 +387,15 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         publish()
     }
     private fun api() = NativeApi(server, credentials.optString("serverToken"))
+    private fun readAiStatus(client: NativeApi): JSONObject {
+        val status = client.request("/ai/status") as JSONObject
+        return status
+    }
+    fun refreshAiStatus() = operation {
+        val status = withContext(Dispatchers.IO) { readAiStatus(api()) }
+        if (ai.optString("model").isBlank() && status.optString("model").isNotBlank()) updateAi("model", status.getString("model"))
+        publish { it.copy(aiProvider = status.optString("provider")) }
+    }
     fun ask() = operation {
         val address = server
         val password = credentials.optString("serverToken")
@@ -368,6 +425,9 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
             repo.sync(address, password)
             require(repo.points(address).getJSONObject("pending").length() == 0) { "Сначала завершите синхронизацию и разрешите конфликты" }
             val client = NativeApi(address, password)
+            val status = readAiStatus(client)
+            val model = body.optString("model").ifBlank { status.optString("model") }
+            validateAiConnection(key, model, status.optString("provider"))
             if (files != null) {
                 require(prompt.toByteArray(Charsets.UTF_8).size <= 16000) { "Сообщение: не более 16000 байт" }
                 val contextBudget = (16000 - prompt.toByteArray(Charsets.UTF_8).size - 256).coerceAtLeast(0)
@@ -472,13 +532,22 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         val address = server
         val client = NativeApi(address, credentials.optString("serverToken"))
         val plan = mutable.value.importPlan ?: return@operation
-        val next = withContext(Dispatchers.IO) { client.request("/ai/import/review", plan) as JSONObject }; updateImport(next, address)
+        val next = withContext(Dispatchers.IO) {
+            repo.sync(address, credentials.optString("serverToken"))
+            require(repo.points(address).getJSONObject("pending").length() == 0) { "Сначала завершите синхронизацию и разрешите конфликты" }
+            client.request("/ai/import/review", plan) as JSONObject
+        }; updateImport(next, address)
     }
     fun applyImport() = operation {
         val address = server
         val client = NativeApi(address, credentials.optString("serverToken"))
         val plan = mutable.value.importPlan ?: return@operation
-        val result = withContext(Dispatchers.IO) { client.request("/ai/import/apply", plan) as JSONObject }
+        require(importPlanProblem(plan) == null) { importPlanProblem(plan) ?: "Проверьте план импорта" }
+        val result = withContext(Dispatchers.IO) {
+            repo.sync(address, credentials.optString("serverToken"))
+            require(repo.points(address).getJSONObject("pending").length() == 0) { "Сначала завершите синхронизацию и разрешите конфликты" }
+            client.request("/ai/import/apply", plan) as JSONObject
+        }
         val outcome = "Создано: ${result.optInt("created")}, обновлено: ${result.optInt("updated")}, прикреплено: ${result.optInt("attached")}"
         finishImport(outcome, address); notice(outcome); sync()
     }

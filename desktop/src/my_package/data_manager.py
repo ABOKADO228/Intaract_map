@@ -194,7 +194,7 @@ class DataManager:
         copied_files: Dict[str, str] = {}
 
         for raw_point in raw_points:
-            point = prepare_import_point(raw_point)
+            point = prepare_import_point(raw_point, allow_paths=archive_files_root is not None)
             if point is None:
                 invalid += 1
                 continue
@@ -231,8 +231,13 @@ class DataManager:
                 imported_keys.add(point_key)
 
         if imported_points:
-            uploaded = [self._upload_attachments(point) for point in imported_points]
-            accepted = self.api.import_points(uploaded)
+            try:
+                uploaded = [self._upload_attachments(point) for point in imported_points]
+                accepted = self.api.import_points(uploaded)
+            except Exception:
+                for local_name in copied_files.values():
+                    (self.file_dir / local_name).unlink(missing_ok=True)
+                raise
             skipped += len(imported_points) - len(accepted)
             imported_points = accepted
             self.load_data()

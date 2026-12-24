@@ -1,6 +1,7 @@
 package com.tosha.android_app.nativeapp
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -84,17 +85,46 @@ internal fun matchesPoint(point: JSONObject, query: String): Boolean {
     Text("При добавлении двойным нажатием этот жест не приближает карту. Кнопка «Добавить точку» доступна всегда.", style = MaterialTheme.typography.bodySmall)
 }
 
-@Composable internal fun ColumnScope.PointsScreen(state: NativeState, focus: (JSONObject) -> Unit, edit: (JSONObject) -> Unit, recolor: (Set<String>, String) -> Unit) {
+@Composable internal fun ColumnScope.PointsScreen(
+    state: NativeState,
+    focus: (JSONObject) -> Unit,
+    edit: (JSONObject) -> Unit,
+    recolor: (Set<String>, String) -> Unit,
+    deleteSelected: (Set<String>) -> Unit = {},
+    confirm: (String, () -> Unit) -> Unit = { _, action -> action() },
+) {
     var query by remember { mutableStateOf("") }
+    var onlyWithFiles by remember { mutableStateOf(false) }
+    var filterColor by remember { mutableStateOf<String?>(null) }
     var coloring by remember { mutableStateOf(false) }
     var selected by remember { mutableStateOf(emptySet<String>()) }
     var chooseColor by remember { mutableStateOf(false) }
     var color by remember { mutableStateOf(DEFAULT_POINT_COLOR) }
     val all = state.document.getJSONObject("points").items().map { it.second as JSONObject }.sortedBy { it.textValue("name").lowercase() }
-    val points = all.filter { matchesPoint(it, query) }
+    val availableColors = all.map { expandedPointColor(it.optString("color")) }.distinct()
+    val points = all.filter { point ->
+        matchesPoint(point, query) &&
+            (!onlyWithFiles || pointFileNames(point).isNotEmpty()) &&
+            (filterColor == null || expandedPointColor(point.optString("color")) == filterColor)
+    }
     val selectedIds = selected.intersect(all.map { it.getString("id") }.toSet())
     fun toggle(id: String) { selected = if (id in selected) selected - id else selected + id }
     OutlinedTextField(query, { query = it }, label = { Text("Поиск по названию, координатам, глубине…") }, singleLine = true, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp))
+    if (all.isNotEmpty()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FilterChip(selected = onlyWithFiles, onClick = { onlyWithFiles = !onlyWithFiles }, label = { Text("С вложениями") })
+            for (swatch in availableColors) {
+                FilterChip(
+                    selected = filterColor == swatch,
+                    onClick = { filterColor = if (filterColor == swatch) null else swatch },
+                    label = { Surface(Modifier.size(14.dp), shape = androidx.compose.foundation.shape.CircleShape, color = Color(android.graphics.Color.parseColor(swatch))) {} },
+                )
+            }
+            if (onlyWithFiles || filterColor != null) {
+                TextButton(onClick = { onlyWithFiles = false; filterColor = null }) { Text("Сбросить") }
+            }
+        }
+    }
     Text("Найдено: ${points.size} из ${all.size}", style = MaterialTheme.typography.bodySmall)
     if (all.isNotEmpty()) {
         if (!coloring) OutlinedButton(onClick = { coloring = true }, enabled = !state.busy) { Text("Раскрасить точки") }
@@ -103,7 +133,13 @@ internal fun matchesPoint(point: JSONObject, query: String): Boolean {
                 TextButton(onClick = { selected = selectedIds + points.map { it.getString("id") } }, enabled = !state.busy) { Text("Выбрать найденные") }
                 TextButton(onClick = { coloring = false; selected = emptySet() }, enabled = !state.busy) { Text("Отмена") }
             }
-            Button(onClick = { chooseColor = true }, enabled = !state.busy && selectedIds.isNotEmpty(), modifier = Modifier.fillMaxWidth()) { Text("Изменить цвет (${selectedIds.size})") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { chooseColor = true }, enabled = !state.busy && selectedIds.isNotEmpty(), modifier = Modifier.weight(1f)) { Text("Изменить цвет (${selectedIds.size})") }
+                OutlinedButton(
+                    onClick = { confirm("Удалить выбранные точки (${selectedIds.size})?") { deleteSelected(selectedIds); selected = emptySet() } },
+                    enabled = !state.busy && selectedIds.isNotEmpty(),
+                ) { Text("Удалить") }
+            }
         }
     }
     if (chooseColor) AlertDialog(onDismissRequest = { chooseColor = false }, title = { Text("Цвет выбранных точек") },
@@ -126,6 +162,8 @@ internal fun matchesPoint(point: JSONObject, query: String): Boolean {
                     }
                     Text("${point.textValue("lat")}, ${point.textValue("lng")}", style = MaterialTheme.typography.bodySmall)
                     if (point.textValue("deep").isNotBlank()) Text("Глубина: ${point.textValue("deep")} м", style = MaterialTheme.typography.bodySmall)
+                    val fileCount = pointFileNames(point).size
+                    if (fileCount > 0) Text("Вложений: $fileCount", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                     if (!coloring) Row { TextButton(onClick = { focus(point) }) { Text("На карте") }; TextButton(onClick = { edit(point) }) { Text("Изменить") } }
                 }
             }

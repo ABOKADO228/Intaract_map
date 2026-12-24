@@ -289,7 +289,7 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
                         if (!files.length || (importPlan && !window.confirm('Заменить файлы? Правки текущего импорта будут сброшены.'))) return;
                         setAttachments(files); setImportPlan(null);
                     }} /></label>
-                    <p className="composer-caption">До 100 файлов / 24 MiB. Текст замеров передаётся ИИ-провайдеру.</p></details>
+                    <p className="composer-caption">До 100 файлов / 24 MiB. Сервер отбирает полезные сведения из замеров и передаёт ИИ-провайдеру сводку.</p></details>
                     {attachments.length > 0 && <div className="composer-selected-files"><span>{attachments.map(f => f.name).join(', ')}</span><button type="button" disabled={busy} onClick={() => {
                         if (importPlan && !window.confirm('Убрать файлы и сбросить правки импорта?')) return;
                         setAttachments([]); setImportPlan(null);
@@ -336,7 +336,7 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
                 }}>Готово</button>
                 {answer && <p className="assistant-notice" role="status">{answer}</p>}
                 {draftError && <p className="assistant-notice" role="alert">{draftError}</p>}
-                <details className="settings-footnote"><summary>Как используются данные</summary><p>Ключ передаётся через сервер карты провайдеру. Запрос, переписка и выборка данных используются для ответа ИИ. Текст выбранных замеров и уточнение также передаются провайдеру.</p></details>
+                <details className="settings-footnote"><summary>Как используются данные</summary><p>Ключ передаётся через сервер карты провайдеру. Запрос, переписка и выборка данных используются для ответа ИИ. Из выбранных замеров сервер локально отбирает полезные поля; сводка и уточнение передаются провайдеру.</p></details>
             </div>}
         </section>
     </div>;

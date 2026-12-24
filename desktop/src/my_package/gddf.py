@@ -2,7 +2,9 @@
 
 import json
 import os
+import unicodedata
 import uuid
+from tempfile import NamedTemporaryFile
 
 from datetime import datetime, timezone
 from typing import Optional
@@ -43,7 +45,15 @@ def serialize_point(point_data: dict) -> dict:
     }
 
 
-def prepare_import_point(raw_point: dict) -> Optional[dict]:
+def _is_valid_attachment_name(name: str) -> bool:
+    if not isinstance(name, str) or not name or len(name.encode("utf-8")) > 255:
+        return False
+    if name in (".", ".."):
+        return False
+    return not any(unicodedata.category(ch) == "Cc" or ch in "/\\:" for ch in name)
+
+
+def prepare_import_point(raw_point: dict, *, allow_paths: bool = False) -> Optional[dict]:
     """Вернуть нормализованную точку или None, если запись нельзя импортировать."""
 
     if not isinstance(raw_point, dict):
@@ -59,6 +69,8 @@ def prepare_import_point(raw_point: dict) -> Optional[dict]:
         return None
 
     point_id = str(raw_point.get("id") or "").strip() or str(uuid.uuid4())
+    if len(point_id.encode("utf-8")) > 255:
+        return None
     raw_file_names = []
     raw_primary_file = normalize_file_name(raw_point.get("fileName"))
     if raw_primary_file:
@@ -71,6 +83,8 @@ def prepare_import_point(raw_point: dict) -> Optional[dict]:
         raw_file_names.append(file_names_value)
 
     file_names = clean_file_list(raw_file_names)
+    if not allow_paths and any(not _is_valid_attachment_name(name) for name in file_names):
+        return None
     primary_file = raw_primary_file or (file_names[0] if file_names else "")
 
     return {
@@ -125,8 +139,18 @@ def write_gddf_file(file_path: str, points: list[dict]) -> int:
         "points": [serialize_point(point) for point in points],
     }
 
-    with open(export_path, "w", encoding="utf-8") as handle:
-        json.dump(payload, handle, ensure_ascii=False, indent=2)
-        handle.write("\n")
+    temporary = None
+    try:
+        with NamedTemporaryFile(mode="w", encoding="utf-8", dir=export_dir,
+                                prefix=".gddf-", suffix=".tmp", delete=False) as handle:
+            temporary = handle.name
+            json.dump(payload, handle, ensure_ascii=False, indent=2)
+            handle.write("\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, export_path)
+    finally:
+        if temporary and os.path.exists(temporary):
+            os.unlink(temporary)
 
     return len(payload["points"])

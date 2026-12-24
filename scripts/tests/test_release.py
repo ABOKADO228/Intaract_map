@@ -16,6 +16,24 @@ MANIFESTS = ["server/Cargo.toml", "server/Cargo.lock", "desktop/version.json", "
 
 
 class ReleaseGatesTest(unittest.TestCase):
+    def test_server_bundle_runs_from_registry_without_source_or_image_archive(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            with patch.object(release, "ASSETS", output):
+                release.package_server("0.1.0")
+            with zipfile.ZipFile(output / release.asset_names("server", "0.1.0")[0]) as archive:
+                prefix = "intaract-map-server-v0.1.0/"
+                self.assertEqual(set(archive.namelist()), {prefix + name for name in
+                    ["compose.yaml", ".env.example", "Caddyfile", "README.md", "icon.svg"]})
+                for name in ["compose.yaml", ".env.example"]:
+                    text = archive.read(prefix + name).decode()
+                    self.assertIn(release.SERVER_IMAGE + ":0.1.0", text)
+                    self.assertNotIn(":latest", text)
+                    self.assertNotIn("build:", text)
+                caddy = archive.read(prefix + "Caddyfile").decode()
+                self.assertIn("profile shortlived", caddy)
+                self.assertIn("default_sni {$MAP_PUBLIC_IP}", caddy)
+
     def copy_manifests(self, root):
         for name in MANIFESTS:
             target = root / name

@@ -14,6 +14,7 @@ use std::{
     sync::Arc,
 };
 mod archives;
+mod measurements;
 use archives::unpack;
 
 const MAX_BYTES: usize = 24 * 1024 * 1024;
@@ -77,10 +78,26 @@ fn text(data: &[u8]) -> String {
     }
     let score = |s: &str| {
         let s = s.to_lowercase();
-        ["участок", "скв", "широт", "долгот", "глубин", "коорд"]
-            .iter()
-            .filter(|w| s.contains(**w))
-            .count()
+        [
+            "участок",
+            "скв",
+            "широт",
+            "долгот",
+            "глубин",
+            "коорд",
+            "посёлок",
+            "поселок",
+            "деревня",
+            "адрес",
+            "фильтр",
+            "дебит",
+            "примечан",
+            "назван",
+            "положен",
+        ]
+        .iter()
+        .filter(|w| s.contains(**w))
+        .count()
     };
     [
         encoding_rs::WINDOWS_1251,
@@ -101,7 +118,7 @@ async fn ai_rows(
 ) -> Result<(String, Vec<Value>)> {
     if content.len() > 48000 {
         return Err(bad(&format!(
-            "Файл {} слишком большой для ИИ (до 48000 байт текста). Разделите его; локальный разбор отключён.",
+            "Сводка {} слишком большая для ИИ (до 48000 байт). Разделите данные.",
             basename(path)
         )));
     }
@@ -193,12 +210,25 @@ pub(crate) async fn preview(
         .is_none_or(|key| key.trim().is_empty())
     {
         return Err(bad(
-            "Добавьте API-ключ ИИ в настройках помощника. Файлы разбирает только ИИ.",
+            "Добавьте API-ключ ИИ в настройках помощника для обработки сводки файла.",
         ));
     }
-    let entries = tokio::task::spawn_blocking({
+    let (entries, summaries) = tokio::task::spawn_blocking({
         let files = input.files.clone();
-        move || unpack(files)
+        move || -> Result<_> {
+            let entries = unpack(files)?;
+            let summaries: BTreeMap<_, _> = entries
+                .iter()
+                .filter(|(path, _)| matches!(suffix(path).as_str(), "car" | "gis" | "las"))
+                .map(|(path, data)| {
+                    (
+                        path.clone(),
+                        measurements::summarize(&text(data), suffix(path) == "las"),
+                    )
+                })
+                .collect();
+            Ok((entries, summaries))
+        }
     })
     .await
     .map_err(|_| bad("Не удалось прочитать файлы."))??;
@@ -245,7 +275,19 @@ pub(crate) async fn preview(
         };
         let parent = path.rsplit_once('/').unwrap().0;
         for mut p in raw {
-            let (_, extracted) = ai_rows(&ai, path, &p.to_string(), &input, deadline).await?;
+            let fields: serde_json::Map<String, Value> =
+                ["lat", "lng", "name", "deep", "filters", "debit", "comments"]
+                    .into_iter()
+                    .map(|field| (field.into(), p[field].clone()))
+                    .collect();
+            let (_, extracted) = ai_rows(
+                &ai,
+                path,
+                &Value::Object(fields).to_string(),
+                &input,
+                deadline,
+            )
+            .await?;
             if extracted.len() != 1 {
                 return Err(bad(
                     "ИИ должен вернуть одну точку для записи резервной копии.",
@@ -295,12 +337,17 @@ pub(crate) async fn preview(
             add_row(&mut plan, path.clone(), p, files, issues)?;
         }
     }
-    for (path, data) in &entries {
+    for path in entries.keys() {
         if used.contains(path) {
             continue;
         }
         if matches!(suffix(path).as_str(), "car" | "gis" | "las") {
-            let (answer, extracted) = ai_rows(&ai, path, &text(data), &input, deadline).await?;
+            let summary = &summaries[path];
+            for warning in &summary.warnings {
+                plan.warnings.push(format!("{}: {warning}", basename(path)));
+            }
+            let (answer, extracted) =
+                ai_rows(&ai, path, &summary.content, &input, deadline).await?;
             for p in extracted {
                 let mut issues = vec![];
                 if p["lat"].as_f64().is_none() || p["lng"].as_f64().is_none() {

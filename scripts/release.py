@@ -1,13 +1,13 @@
 """Independent Mobile, Desktop and Server versions, packages and release gates."""
 import argparse
 import base64
-import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import ssl
 import tomllib
 import urllib.request
 import uuid
@@ -19,6 +19,7 @@ ASSETS = OUT / "assets"
 COMPONENTS = ("mobile", "desktop", "server")
 PRODUCTS = {name: "Intaract Map " + name.title() for name in COMPONENTS}
 DESKTOP_NAME = "Intaract Map Desktop"
+SERVER_IMAGE = "ghcr.io/abokado228/intaract-map-server"
 
 
 def version_code(version):
@@ -132,25 +133,16 @@ def verify_zip(path):
 
 def package_server(version):
     bundle_name = f"intaract-map-server-v{version}"
-    image = OUT / "server-image.tar"
-    compressed = OUT / f"intaract-map-server-{version}.tar.gz"
-    with image.open("rb") as source, compressed.open("wb") as target:
-        with gzip.GzipFile(filename="", mode="wb", fileobj=target, mtime=0) as gz:
-            shutil.copyfileobj(source, gz, length=1024 * 1024)
     compose = (ROOT / "server/compose.deploy.yaml").read_text("utf-8")
-    build = "    build:\n      context: .\n      dockerfile: Dockerfile\n"
-    if compose.count(build) != 1:
-        raise ValueError("Deployment Compose changed; update the release packager")
-    compose = compose.replace(build, "").replace("intaract-map-server:latest", f"intaract-map-server:{version}")
+    compose = compose.replace(f"{SERVER_IMAGE}:latest", f"{SERVER_IMAGE}:{version}")
     example = (ROOT / "server/.env.example").read_text("utf-8")
-    example = example.replace("intaract-map-server:latest", f"intaract-map-server:{version}")
-    example = example.replace("MAP_WEB_ORIGINS=", "MAP_WEB_ORIGINS=null,", 1)
+    example = example.replace(f"{SERVER_IMAGE}:latest", f"{SERVER_IMAGE}:{version}")
     readme = render_notes("server", version)
     path = ASSETS / asset_names("server", version)[0]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
-        for name, content in [("compose.yaml", compose), (".env.example", example), ("README.md", readme)]:
+        for name, content in [("compose.yaml", compose), (".env.example", example),
+                              ("Caddyfile", (ROOT / "server/Caddyfile").read_text("utf-8")), ("README.md", readme)]:
             archive.writestr(bundle_name + "/" + name, content.encode("utf-8"))
-        archive.write(compressed, bundle_name + "/" + compressed.name, compress_type=zipfile.ZIP_STORED)
         archive.write(ROOT / "assets/branding/server.svg", bundle_name + "/icon.svg")
     verify_zip(path)
     copy_icon("server")
@@ -244,22 +236,33 @@ def verify_upload(component, version):
 
 def smoke_server():
     base = os.environ.get("MAP_API_URL", "http://127.0.0.1:18091")
+    context = ssl.create_default_context(cafile=os.environ.get("MAP_TLS_CA_FILE"))
     auth = "Basic " + base64.b64encode(("map:" + os.environ["MAP_SERVER_PASSWORD"]).encode()).decode()
     def call(method, route, body=None):
         req = urllib.request.Request(base + route, method=method,
             headers={"Authorization": auth, "Content-Type": "application/json"},
             data=json.dumps(body).encode() if body is not None else None)
-        with urllib.request.urlopen(req, timeout=15) as response:
+        with urllib.request.urlopen(req, timeout=15, context=context) as response:
             return json.load(response)
     call("GET", "/health")
-    point_id = str(uuid.uuid4())
+    state_path = Path(os.environ["MAP_SMOKE_STATE_PATH"]) if os.environ.get("MAP_SMOKE_STATE_PATH") else None
+    previous = json.loads(state_path.read_text("utf-8")) if state_path and state_path.exists() else None
+    point_id = previous["change"]["point_id"] if previous else str(uuid.uuid4())
+    if previous and not any(p["id"] == point_id for p in call("GET", "/points")):
+        raise ValueError("Point disappeared after container recreation")
     change = {"id": str(uuid.uuid4()), "point_id": point_id, "base": None,
               "point": {"id": point_id, "lat": 59.93, "lng": 30.34, "name": "CI smoke", "fileNames": []}}
+    if previous:
+        change = previous["change"]
     result = call("POST", "/sync", change)
     if result["status"] != "applied" or call("POST", "/sync", change) != result:
         raise ValueError("Sync retry failed against PostgreSQL")
+    if previous and result != previous["result"]:
+        raise ValueError("Sync receipt changed after container recreation")
     if not any(p["id"] == point_id for p in call("GET", "/points")):
         raise ValueError("Point was not persisted")
+    if state_path:
+        state_path.write_text(json.dumps({"change": change, "result": result}), encoding="utf-8")
     print("Docker/PostgreSQL health, sync and durable retry passed")
 
 

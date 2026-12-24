@@ -6,6 +6,20 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class PointDocumentTest {
+    @Test fun importCannotAttachToSkippedOrUnknownTarget() {
+        val first = JSONObject().put("action", "skip").put("point", point("first"))
+        val second = JSONObject().put("action", "attach").put("target", "row:0").put("previous", JSONArray().put("row:0")).put("point", point("second"))
+        val plan = JSONObject().put("rows", JSONArray().put(first).put(second))
+        assertNotNull(importPlanProblem(plan))
+        first.put("action", "create")
+        assertNull(importPlanProblem(plan))
+        second.put("target", "row:-1")
+        assertNotNull(importPlanProblem(plan))
+        second.put("target", "unknown")
+        assertNotNull(importPlanProblem(plan))
+        second.put("target", "existing").put("matches", JSONArray().put(point("existing")))
+        assertNull(importPlanProblem(plan))
+    }
     private fun point(id: String = "p", name: String = "Field") = JSONObject().put("id", id).put("lat", 59.93).put("lng", 30.34).put("name", name)
     private fun reply(status: String, current: JSONObject?) = JSONObject().put("status", status).put("current", current ?: JSONObject.NULL)
 
@@ -127,5 +141,42 @@ class PointDocumentTest {
         }
         assertEquals(0, PointDocument.recolor(d, setOf("p"), "#ff4757"))
         assertEquals(before, d.toString())
+    }
+    @Test fun aiProviderModelValidationPreventsCrossProviderKeyLeak() {
+        validateAiConnection("secret", "gpt://b1g/qwen", "https://ai.api.cloud.yandex.net/v1")
+        validateAiConnection("secret", "gpt-4o", "https://api.openai.com/v1")
+        try {
+            validateAiConnection("secret", "gpt://b1g/qwen", "https://api.openai.com/v1")
+            fail("Yandex model accepted on OpenAI provider")
+        } catch (_: IllegalArgumentException) {}
+        try {
+            validateAiConnection("secret", "gpt-4o", "https://ai.api.cloud.yandex.net/v1")
+            fail("OpenAI model accepted on Yandex provider")
+        } catch (_: IllegalArgumentException) {}
+        try {
+            validateAiConnection("gpt://b1g/qwen", "gpt://b1g/qwen", "https://ai.api.cloud.yandex.net/v1")
+            fail("Model URI accepted in API key")
+        } catch (_: IllegalArgumentException) {}
+    }
+    @Test fun attachmentNamesUploadsQueueAndBulkDeleteWorkOffline() {
+        PointDocument.validateFileName("отчёт_1.car")
+        for (bad in listOf("", ".", "..", "../a", "a:b", "bad\u0085.car", "a".repeat(256))) {
+            try { PointDocument.validateFileName(bad); fail("Invalid file name accepted: $bad") } catch (_: IllegalArgumentException) {}
+        }
+        val d = PointDocument.empty()
+        PointDocument.queueUpload(d, "abc_well.car")
+        PointDocument.queueUpload(d, "abc_well.car")
+        assertEquals(listOf("abc_well.car"), PointDocument.pendingUploads(d))
+        PointDocument.completeUpload(d, "abc_well.car")
+        assertEquals(emptyList<String>(), PointDocument.pendingUploads(d))
+
+        val p1 = point("p1").put("fileName", "a.car").put("fileNames", JSONArray().put("a.car").put("b.las"))
+        val p2 = point("p2")
+        assertEquals(listOf("a.car", "b.las"), pointFileNames(p1))
+        PointDocument.mergeRemote(d, JSONArray().put(p1).put(p2))
+        assertEquals(1, PointDocument.deleteAll(d, setOf("p1", "missing")))
+        assertFalse(d.getJSONObject("points").has("p1"))
+        assertTrue(d.getJSONObject("points").has("p2"))
+        assertTrue(d.getJSONObject("pending").getJSONObject("p1").isNull("point"))
     }
 }

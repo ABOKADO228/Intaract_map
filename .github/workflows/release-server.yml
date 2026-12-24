@@ -55,11 +55,18 @@ jobs:
     needs: metadata
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write
     env:
       VERSION: ${{ needs.metadata.outputs.version }}
       POSTGRES_PASSWORD: ci-isolated-database-password
       MAP_SERVER_PASSWORD: ci-isolated-server-password
-      MAP_PUBLISH_PORT: '18091'
+      MAP_PUBLIC_IP: '127.0.0.1'
+      MAP_SERVER_IMAGE: intaract-map-server:${{ needs.metadata.outputs.version }}
+      MAP_API_URL: https://127.0.0.1:18443
+      MAP_TLS_CA_FILE: ${{ github.workspace }}/output/release/server/smoke-root.crt
+      MAP_SMOKE_STATE_PATH: ${{ github.workspace }}/output/release/server/smoke-state.json
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,20 +96,42 @@ jobs:
           build-args: VERSION=${{ env.VERSION }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
-      - name: Verify Docker with PostgreSQL
-        env:
-          MAP_SERVER_IMAGE: intaract-map-server:${{ env.VERSION }}
-          MAP_WEB_ORIGINS: 'null'
+      - name: Validate public IP HTTPS configuration
         run: |
-          docker compose -f server/compose.deploy.yaml -p ci-release up -d --no-build --wait --wait-timeout 120
+          docker compose -f server/compose.deploy.yaml config --quiet
+          docker compose -f server/compose.deploy.yaml -p ci-release run --rm --no-deps -e MAP_PUBLIC_IP=203.0.113.10 caddy caddy adapt --config /etc/caddy/Caddyfile --adapter caddyfile --validate
+      - name: Verify HTTPS proxy and persistent PostgreSQL and certificates
+        run: |
+          mkdir -p output/release/server
+          docker compose -f server/compose.deploy.yaml -f server/tests/compose.smoke.yaml -p ci-release up -d --wait --wait-timeout 120
+          docker compose -f server/compose.deploy.yaml -f server/tests/compose.smoke.yaml -p ci-release cp caddy:/data/caddy/pki/authorities/local/root.crt "$MAP_TLS_CA_FILE"
+          curl --fail --retry 10 --retry-connrefused --retry-delay 2 --cacert "$MAP_TLS_CA_FILE" "$MAP_API_URL/ready"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18090/ready)" = 308
+          python3 scripts/release.py smoke-server
+          docker compose -f server/compose.deploy.yaml -f server/tests/compose.smoke.yaml -p ci-release down
+          docker compose -f server/compose.deploy.yaml -f server/tests/compose.smoke.yaml -p ci-release up -d --wait --wait-timeout 120
+          curl --fail --retry 10 --retry-connrefused --retry-delay 2 --cacert "$MAP_TLS_CA_FILE" "$MAP_API_URL/ready"
           python3 scripts/release.py smoke-server
       - name: Stop isolated test deployment
         if: always()
-        run: docker compose -f server/compose.deploy.yaml -p ci-release down --volumes
+        run: docker compose -f server/compose.deploy.yaml -f server/tests/compose.smoke.yaml -p ci-release down --volumes
+      - name: Publish tested image to GHCR
+        if: needs.metadata.outputs.publish == 'true'
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/intaract-map-server"
+          docker tag "intaract-map-server:$VERSION" "$image:$VERSION"
+          docker tag "intaract-map-server:$VERSION" "$image:latest"
+          docker push "$image:$VERSION"
+          docker push "$image:latest"
+          docker logout ghcr.io
+          # A new GHCR package must be made Public once in its package settings.
+          docker manifest inspect "$image:$VERSION" > /dev/null
       - name: Package server
         run: |
           mkdir -p output/release/server
-          docker save -o output/release/server/server-image.tar "intaract-map-server:$VERSION"
           python3 scripts/release.py server
           python3 scripts/release.py checksums --component server
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -1,0 +1,8 @@
+# CI/local smoke only. Production keeps ports 80/443 and the public ACME issuer.
+services:
+  caddy:
+    ports: !override
+      - "127.0.0.1:18090:80"
+      - "127.0.0.1:18443:443"
+    volumes:
+      - ./tests/Caddyfile.smoke:/etc/caddy/Caddyfile:ro
