@@ -23,6 +23,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -325,9 +326,18 @@ private fun openLocalAttachment(context: Context, file: File, displayName: Strin
     LazyColumn(Modifier.fillMaxWidth().weight(1f), state = transcript, verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
         if (messages.isEmpty()) item { Text("Что хотите узнать о скважинах?", style = MaterialTheme.typography.titleMedium) }
         itemsIndexed(messages, key = { index, message -> message.optString("id").ifBlank { "$sessionId:$index" } }) { index, message ->
-            Surface(color = if (message.optString("role") == "user") MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface, shape = MaterialTheme.shapes.medium) {
+            val isUser = message.optString("role") == "user"
+            Surface(
+                color = if (isUser) Color(0xFFEEF7F3) else Color(0xFFF2F5FD),
+                shape = MaterialTheme.shapes.medium,
+            ) {
                 Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(if (message.optString("role") == "user") "Вы" else "Помощник", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        if (isUser) "Вы" else "Помощник",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isUser) Color(0xFF1D6B57) else Color(0xFF2B59C3),
+                    )
                     if (message.optString("content").isNotBlank()) Text(message.optString("content"))
                     message.optJSONArray("attachments")?.objects()?.forEach { Text(it.optString("name"), style = MaterialTheme.typography.bodySmall) }
                     val focusIds = message.optJSONArray("focus_ids")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } }.orEmpty()

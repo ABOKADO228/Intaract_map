@@ -448,6 +448,25 @@ class AssistantTest(unittest.TestCase):
         self.assertEqual(changed, [["p1", "p2"]])
         self.assertIn("Применено — обновлено: 1, перекрашено: 2.", self.dialog.answer.toPlainText())
 
+    def test_chat_transcript_highlights_user_and_assistant_in_different_colors(self):
+        self.ask()
+        doc = self.dialog.answer.document()
+        user_color = None
+        assistant_color = None
+        block = doc.begin()
+        while block.isValid():
+            text = block.text()
+            if text.startswith("Вы: "):
+                it = block.begin()
+                user_color = it.fragment().charFormat().foreground().color().name().lower()
+            elif text.startswith("Помощник: "):
+                it = block.begin()
+                assistant_color = it.fragment().charFormat().foreground().color().name().lower()
+            block = block.next()
+        self.assertIsNotNone(user_color)
+        self.assertIsNotNone(assistant_color)
+        self.assertNotEqual(user_color, assistant_color)
+
 
 if __name__ == "__main__":
     unittest.main()

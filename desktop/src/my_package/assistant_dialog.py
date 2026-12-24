@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 from PyQt5.QtCore import QThread, QTimer, Qt, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QTextBlockFormat, QTextCharFormat, QTextCursor
 from PyQt5.QtWidgets import (
     QCheckBox, QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QMessageBox, QTabWidget, QWidget, QFrame, QHeaderView, QFileDialog,
@@ -544,7 +545,32 @@ class AssistantDialog(QDialog):
         if not session:
             self.answer.clear()
             return
-        self.answer.setPlainText("\n\n".join(("Вы: " if m["role"] == "user" else "Помощник: ") + m["content"] for m in session["messages"]))
+        self.answer.clear()
+        cursor = self.answer.textCursor()
+        cursor.movePosition(QTextCursor.Start)
+        plain_block = QTextBlockFormat()
+        for idx, message in enumerate(session["messages"]):
+            if idx > 0:
+                cursor.insertBlock(plain_block)
+                cursor.insertBlock(plain_block)
+            is_user = message["role"] == "user"
+            block_fmt = QTextBlockFormat()
+            block_fmt.setBackground(QColor("#eef7f3" if is_user else "#f2f5fd"))
+            cursor.setBlockFormat(block_fmt)
+
+            role_fmt = QTextCharFormat()
+            role_fmt.setForeground(QColor("#1d6b57" if is_user else "#2b59c3"))
+            role_fmt.setFontWeight(QFont.Bold)
+            cursor.insertText("Вы: " if is_user else "Помощник: ", role_fmt)
+
+            body_fmt = QTextCharFormat()
+            body_fmt.setForeground(QColor("#1f362e" if is_user else "#253147"))
+            body_fmt.setFontWeight(QFont.Normal)
+            lines = str(message.get("content", "")).split("\n")
+            for line_idx, line in enumerate(lines):
+                if line_idx > 0:
+                    cursor.insertBlock(block_fmt)
+                cursor.insertText(line, body_fmt)
         if follow:
             self.answer.moveCursor(self.answer.textCursor().End)
         else:
