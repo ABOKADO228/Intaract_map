@@ -242,7 +242,7 @@ internal fun NativeApp(vm: NativeViewModel) {
                                 }
                                 if (sessions.isNotEmpty()) TextButton(onClick = { confirm = "Удалить все диалоги? Точки останутся." to { vm.deleteSession(null) } }, enabled = !state.busy) { Text("Очистить историю") }
                             }
-                            else -> AssistantChat(state, vm, { picker.launch(arrayOf("*/*")) }, { chatTab = "Настройки" })
+                            else -> AssistantChat(state, vm, { picker.launch(arrayOf("*/*")) }, { chatTab = "Настройки" }, { ids -> vm.focusPoints(ids); close() })
                         }
                     }
                 }
@@ -306,7 +306,7 @@ private fun openLocalAttachment(context: Context, file: File, displayName: Strin
     }
 }
 
-@Composable private fun ColumnScope.AssistantChat(state: NativeState, vm: NativeViewModel, pickFiles: () -> Unit, openSettings: () -> Unit) {
+@Composable private fun ColumnScope.AssistantChat(state: NativeState, vm: NativeViewModel, pickFiles: () -> Unit, openSettings: () -> Unit, showOnMap: (List<String>) -> Unit) {
     val sessionId = state.aiDraft.optString("sessionId")
     val session = state.history.optJSONArray("sessions")?.objects()?.find { it.optString("id") == sessionId }
     val messages = session?.optJSONArray("messages")?.objects().orEmpty()
@@ -330,8 +330,30 @@ private fun openLocalAttachment(context: Context, file: File, displayName: Strin
                     Text(if (message.optString("role") == "user") "Вы" else "Помощник", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     if (message.optString("content").isNotBlank()) Text(message.optString("content"))
                     message.optJSONArray("attachments")?.objects()?.forEach { Text(it.optString("name"), style = MaterialTheme.typography.bodySmall) }
+                    val focusIds = message.optJSONArray("focus_ids")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } }.orEmpty()
+                    if (focusIds.isNotEmpty()) {
+                        OutlinedButton(onClick = { showOnMap(focusIds) }, enabled = !state.busy) {
+                            Text("Показать на карте (${focusIds.size})")
+                        }
+                    }
+                    val actions = message.optJSONArray("actions")?.objects().orEmpty()
+                    val hasNonCreateActions = actions.any { it.optString("type") != "create" }
+                    if (hasNonCreateActions) {
+                        Text("Изменений: ${actions.size}" + when { message.optBoolean("applied") -> " · применены"; message.optBoolean("dismissed") -> " · отклонены"; else -> "" }, style = MaterialTheme.typography.labelMedium)
+                        if (!message.optBoolean("applied") && !message.optBoolean("dismissed")) {
+                            OutlinedCard(Modifier.fillMaxWidth()) {
+                                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    for (action in actions) {
+                                        Text("• ${action.optString("summary").ifBlank { action.optString("type") }}", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                            Button(onClick = { vm.applyAssistantActions(sessionId, index) }, enabled = !state.busy) { Text("Применить изменения") }
+                            TextButton(onClick = { vm.discardProposals(sessionId, index) }, enabled = !state.busy) { Text("Отклонить") }
+                        }
+                    }
                     val proposals = message.optJSONArray("points")?.objects().orEmpty()
-                    if (proposals.isNotEmpty()) {
+                    if (!hasNonCreateActions && proposals.isNotEmpty()) {
                         Text("Точек: ${proposals.size}" + when { message.optBoolean("applied") -> " · добавлены"; message.optBoolean("dismissed") -> " · отклонены"; else -> "" }, style = MaterialTheme.typography.labelMedium)
                         if (!message.optBoolean("applied") && !message.optBoolean("dismissed")) {
                             var expanded by rememberSaveable(sessionId, index) { mutableStateOf(proposals.size <= 3) }

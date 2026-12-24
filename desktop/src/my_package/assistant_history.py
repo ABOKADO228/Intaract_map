@@ -31,6 +31,10 @@ class AssistantHistory:
                             raise ValueError("Invalid message")
                         if "points" in message and (not isinstance(message["points"], list) or not all(isinstance(p, dict) for p in message["points"])):
                             raise ValueError("Invalid proposals")
+                        if "actions" in message and (not isinstance(message["actions"], list) or not all(isinstance(a, dict) for a in message["actions"])):
+                            raise ValueError("Invalid actions")
+                        if "focus_ids" in message and (not isinstance(message["focus_ids"], list) or not all(isinstance(i, str) for i in message["focus_ids"])):
+                            raise ValueError("Invalid focus ids")
                 drafts = data.get("drafts", {})
                 if not isinstance(drafts, dict) or not all(isinstance(key, str) and isinstance(value, str) for key, value in drafts.items()):
                     raise ValueError("Invalid drafts")
@@ -88,10 +92,23 @@ class AssistantHistory:
         if session is None:
             session = {"id": str(uuid.uuid4()), "title": prompt[:60], "created_at": now, "updated_at": now, "messages": []}
             sessions.append(session)
+        assistant_message = {
+            "role": "assistant",
+            "content": reply["answer"],
+            "mode": mode,
+            "points": copy.deepcopy(reply.get("points") or []),
+            "demo": bool(reply.get("demo", False)),
+            "applied": False,
+        }
+        if reply.get("actions"):
+            assistant_message["actions"] = copy.deepcopy(reply["actions"])
+        if reply.get("focus_ids"):
+            assistant_message["focus_ids"] = list(reply["focus_ids"])
+        if reply.get("tools_used"):
+            assistant_message["tools_used"] = list(reply["tools_used"])
         session["messages"].extend([
             {"role": "user", "content": prompt, "mode": mode},
-            {"role": "assistant", "content": reply["answer"], "mode": mode,
-             "points": copy.deepcopy(reply["points"]), "demo": bool(reply["demo"]), "applied": False},
+            assistant_message,
         ])
         session["updated_at"] = now
         drafts = dict(self.drafts)
@@ -99,7 +116,7 @@ class AssistantHistory:
         self._commit(sessions, drafts=drafts)
         return session["id"]
 
-    def mark_applied(self, session_id, count, message_index=None):
+    def mark_applied(self, session_id, count, message_index=None, *, note=None):
         sessions = copy.deepcopy(self.sessions)
         session = next((s for s in sessions if s["id"] == session_id), None)
         if session and session["messages"]:
@@ -110,7 +127,7 @@ class AssistantHistory:
             if message["role"] != "assistant" or message.get("applied"):
                 raise HistoryError("Предложение уже применено или недоступно.")
             message["applied"] = True
-            message["content"] += f"\nДобавлено точек: {count}. Дубликаты пропущены."
+            message["content"] += "\n" + (note if note else f"Добавлено точек: {count}. Дубликаты пропущены.")
             self._commit(sessions)
 
     def delete(self, session_id):

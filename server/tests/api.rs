@@ -155,7 +155,9 @@ async fn assistant_routes_require_auth_and_cors_preflight_accepts_auth_header() 
     let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
     let status: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(status["requires_user_key"], true);
-    assert_eq!(status.as_object().unwrap().len(), 3);
+    assert_eq!(status["mcp_endpoint"], "/mcp");
+    assert_eq!(status["mcp_tools"], true);
+    assert_eq!(status.as_object().unwrap().len(), 5);
     assert!(status.get("api_key").is_none());
 }
 
@@ -382,9 +384,11 @@ async fn every_resource_rejects_missing_or_wrong_password_before_handlers() {
         "/points/import",
         "/files",
         "/ai/chat",
+        "/ai/actions/apply",
         "/ai/import/preview",
         "/ai/import/review",
         "/ai/import/apply",
+        "/mcp",
         "/tiles",
         "/tilesets",
         "/archives/legacy/import",
@@ -437,4 +441,334 @@ async fn unicode_password_authenticates_and_unconfigured_router_is_closed() {
             .status(),
         StatusCode::UNAUTHORIZED
     );
+}
+
+#[tokio::test]
+async fn mcp_protocol_full_crud_search_analytics_attachments_and_resources() {
+    let app = app(None).await;
+
+    // 1. initialize, notification, ping, tools/list, resources/list
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let init = value(&body);
+    assert_eq!(init["result"]["serverInfo"]["name"], "intaract-map-server");
+    assert!(init["result"]["capabilities"]["tools"].is_object());
+
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tool_names: Vec<String> = value(&body)["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    for expected in [
+        "list_points",
+        "get_point",
+        "search_points",
+        "analyze_points",
+        "geocode_place",
+        "read_attachment",
+        "show_points",
+        "create_point",
+        "update_point",
+        "recolor_points",
+        "delete_point",
+    ] {
+        assert!(
+            tool_names.iter().any(|n| n == expected),
+            "missing {expected}"
+        );
+    }
+
+    // 2. create_point via MCP
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "create_point",
+                "arguments": {
+                    "name": "Лужки скв. 1",
+                    "lat": 59.05,
+                    "lng": 30.10,
+                    "deep": "45 м",
+                    "debit": "3.5",
+                    "comments": "Основная скважина",
+                    "color": "#4361ee"
+                }
+            }
+        }),
+    )
+    .await;
+    let res = value(&body)["result"].clone();
+    assert_eq!(res["isError"], false);
+    let id1 = res["structuredContent"]["created"]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Upload a .car attachment and create a second point referencing it
+    let car_text =
+        "Участок работ: Вишневка\n№ скв.: 2037\nГлубина Гамма\nм мкР/ч\n0.0 10.0\n80.5 14.2\n";
+    let (status, file_body) = call(
+        &app,
+        "POST",
+        "/files",
+        json!({"name": "vishnevka.car", "data": STANDARD.encode(car_text.as_bytes())}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let uploaded_name = value(&file_body)["name"].as_str().unwrap().to_string();
+    let mut pt2 = point("p2");
+    pt2["name"] = json!("Вишневка скв. 2037");
+    pt2["lat"] = json!(59.10);
+    pt2["lng"] = json!(30.15);
+    pt2["deep"] = json!("80.5 м");
+    pt2["color"] = json!("#2ed573");
+    pt2["fileName"] = json!(uploaded_name.clone());
+    pt2["fileNames"] = json!([uploaded_name.clone()]);
+    assert_eq!(call(&app, "POST", "/points", pt2).await.0, StatusCode::OK);
+
+    // 3. list_points with filters, get_point, search_points (text + radius), read_attachment, show_points, analyze_points
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": { "name": "list_points", "arguments": { "min_depth": 50.0, "has_attachments": true } }
+        }),
+    )
+    .await;
+    let list_res = &value(&body)["result"]["structuredContent"];
+    assert_eq!(list_res["matched"], 1);
+    assert_eq!(list_res["points"][0]["id"], "p2");
+
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": { "name": "search_points", "arguments": { "near_lat": 59.05, "near_lng": 30.10, "radius_km": 20.0 } }
+        }),
+    )
+    .await;
+    let search_res = &value(&body)["result"]["structuredContent"];
+    assert_eq!(search_res["total_matched"], 2);
+    assert_eq!(search_res["points"][0]["id"], id1);
+
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 6, "method": "tools/call",
+            "params": { "name": "read_attachment", "arguments": { "point_id": "p2" } }
+        }),
+    )
+    .await;
+    let att = &value(&body)["result"]["structuredContent"];
+    assert_eq!(att["kind"], "car");
+    assert_eq!(att["car"]["summary"]["measured_depth_range"]["max"], 80.5);
+
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": { "name": "analyze_points", "arguments": {} }
+        }),
+    )
+    .await;
+    let stats = &value(&body)["result"]["structuredContent"];
+    assert_eq!(stats["total_points"], 2);
+    assert_eq!(stats["with_attachments"], 1);
+    assert_eq!(stats["depth_stats"]["min_m"], 45.0);
+    assert_eq!(stats["depth_stats"]["max_m"], 80.5);
+
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 8, "method": "tools/call",
+            "params": { "name": "show_points", "arguments": { "point_ids": [id1.clone(), "p2"] } }
+        }),
+    )
+    .await;
+    let shown = &value(&body)["result"]["structuredContent"];
+    assert_eq!(shown["shown_count"], 2);
+    assert_eq!(shown["focus_ids"].as_array().unwrap().len(), 2);
+
+    // 4. update_point, recolor_points, resources/read, delete_point (and orphan attachment cleanup)
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
+            "params": { "name": "update_point", "arguments": { "point_id": id1.clone(), "deep": "52 м" } }
+        }),
+    )
+    .await;
+    assert_eq!(
+        value(&body)["result"]["structuredContent"]["updated"]["deep"],
+        "52 м"
+    );
+
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
+            "params": { "name": "recolor_points", "arguments": { "point_ids": [id1.clone(), "p2"], "color": "#ff4757" } }
+        }),
+    )
+    .await;
+    assert_eq!(
+        value(&body)["result"]["structuredContent"]["recolored_count"],
+        2
+    );
+
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 11, "method": "resources/read",
+            "params": { "uri": "map://stats" }
+        }),
+    )
+    .await;
+    assert_eq!(value(&body)["result"]["contents"][0]["uri"], "map://stats");
+
+    let (_, body) = call(
+        &app,
+        "POST",
+        "/mcp",
+        json!({
+            "jsonrpc": "2.0", "id": 12, "method": "tools/call",
+            "params": { "name": "delete_point", "arguments": { "point_id": "p2" } }
+        }),
+    )
+    .await;
+    assert_eq!(value(&body)["result"]["isError"], false);
+    assert_eq!(
+        call(&app, "GET", &format!("/files/{uploaded_name}"), Value::Null)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn ai_actions_apply_is_transactional_and_rolls_back_on_error() {
+    let app = app(None).await;
+    assert_eq!(
+        call(&app, "POST", "/points", point("p1")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        call(&app, "POST", "/points", point("p2")).await.0,
+        StatusCode::OK
+    );
+
+    // Invalid second action must roll back the first action completely.
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/ai/actions/apply",
+        json!({
+            "actions": [
+                {
+                    "type": "update",
+                    "point_id": "p1",
+                    "patch": { "deep": "99 м" },
+                    "summary": "Обновить p1"
+                },
+                {
+                    "type": "delete",
+                    "point_id": "does-not-exist",
+                    "summary": "Удалить несуществующую"
+                }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, pts) = call(&app, "GET", "/points", Value::Null).await;
+    let list = value(&pts);
+    assert_eq!(list.as_array().unwrap().len(), 2);
+    assert_eq!(list[0]["deep"], Value::Null);
+
+    // Valid mixed batch: create + update + recolor + delete in one transaction.
+    let (status, res_body) = call(
+        &app,
+        "POST",
+        "/ai/actions/apply",
+        json!({
+            "actions": [
+                {
+                    "type": "create",
+                    "point": { "id": "p3", "lat": 59.5, "lng": 30.5, "name": "Новая" },
+                    "summary": "Добавить Новая"
+                },
+                {
+                    "type": "update",
+                    "point_id": "p1",
+                    "patch": { "deep": "75 м", "comments": "Обновлено" },
+                    "summary": "Обновить p1"
+                },
+                {
+                    "type": "recolor",
+                    "point_ids": ["p1"],
+                    "color": "#ff4757",
+                    "summary": "Перекрасить p1"
+                },
+                {
+                    "type": "delete",
+                    "point_id": "p2",
+                    "summary": "Удалить p2"
+                }
+            ]
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let res = value(&res_body);
+    assert_eq!(res["created"].as_array().unwrap().len(), 1);
+    assert_eq!(res["updated"].as_array().unwrap().len(), 1);
+    assert_eq!(res["recolored"].as_array().unwrap().len(), 1);
+    assert_eq!(res["deleted"].as_array().unwrap().len(), 1);
+    assert!(res["summary"].as_str().unwrap().contains("создано: 1"));
+    assert!(res["summary"].as_str().unwrap().contains("удалено: 1"));
 }

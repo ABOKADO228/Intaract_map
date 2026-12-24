@@ -72,6 +72,21 @@ fn suffix(path: &str) -> String {
     path.rsplit('.').next().unwrap_or("").to_lowercase()
 }
 
+pub(crate) fn decode_text_bytes(data: &[u8]) -> String {
+    text(data)
+}
+
+pub(crate) fn summarize_car_bytes(data: &[u8]) -> Value {
+    let decoded = text(data);
+    let summary = measurements::summarize(&decoded);
+    let parsed: Value = serde_json::from_str(&summary.content)
+        .unwrap_or_else(|_| json!({ "raw": summary.content }));
+    json!({
+        "summary": parsed,
+        "warnings": summary.warnings,
+    })
+}
+
 fn text(data: &[u8]) -> String {
     if let Ok(value) = std::str::from_utf8(data) {
         return value.trim_start_matches('\u{feff}').replace('\0', "\n");

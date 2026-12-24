@@ -544,6 +544,8 @@ class MapApp(QMainWindow):
     def open_assistant(self, checked=False, *, attachments=None):
         dialog = AssistantDialog(self.data_manager.api, self, history_path=self.data_manager.data_path / "assistant_history.json")
         dialog.points_added.connect(self._accept_assistant_points)
+        dialog.points_focused.connect(self._focus_assistant_points)
+        dialog.map_changed.connect(self._refresh_after_assistant_actions)
         if attachments:
             dialog.set_attachments(attachments)
         dialog.exec_()
@@ -563,6 +565,25 @@ class MapApp(QMainWindow):
         self.last_imported_point_ids = [point["id"] for point in points]
         self.map_view.page().runJavaScript("updatePoints(" + json.dumps(self.points, ensure_ascii=False) + ");")
         self.statusBar().showMessage(f"ИИ-помощник: сохранено {len(points)} точек")
+
+    def _focus_assistant_points(self, ids):
+        clean_ids = [str(point_id) for point_id in (ids or []) if point_id]
+        if not clean_ids:
+            return
+        self.last_imported_point_ids = clean_ids
+        ids_json = json.dumps(clean_ids, ensure_ascii=False)
+        self.map_view.page().runJavaScript(
+            f"if (typeof showImportedPoints === 'function') {{ showImportedPoints({ids_json}); }}"
+        )
+        self.statusBar().showMessage(f"ИИ-помощник: показано точек на карте — {len(clean_ids)}")
+
+    def _refresh_after_assistant_actions(self, focus_ids):
+        self.points = self.data_manager.load_data()
+        self.map_view.page().runJavaScript("updatePoints(" + json.dumps(self.points, ensure_ascii=False) + ");")
+        if focus_ids:
+            self._focus_assistant_points(focus_ids)
+        else:
+            self.statusBar().showMessage("ИИ-помощник: карта обновлена")
 
     def remove_selected_points(self):
         self.map_view.page().runJavaScript("removeSelectedPoints();")

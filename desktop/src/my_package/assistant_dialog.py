@@ -37,6 +37,8 @@ class AssistantRequest(QThread):
 
 class AssistantDialog(QDialog):
     points_added = pyqtSignal(list)
+    points_focused = pyqtSignal(list)
+    map_changed = pyqtSignal(list)
 
     def __init__(self, api, parent=None, *, history_path=None):
         super().__init__(parent)
@@ -44,6 +46,8 @@ class AssistantDialog(QDialog):
         self.worker = None
         self.provider_url = ""
         self.proposals = []
+        self.proposed_actions = []
+        self.focus_ids = []
         self.attachment_paths = []
         self.import_prompt = ""
         self.remaining_batches = []
@@ -182,11 +186,25 @@ class AssistantDialog(QDialog):
         self.answer.setMinimumHeight(60)
         transcript.addWidget(self.answer, 1)
 
+        self.focus_bar = QFrame()
+        self.focus_bar.setObjectName("proposal")
+        focus_layout = QHBoxLayout(self.focus_bar)
+        focus_layout.setContentsMargins(12, 8, 12, 8)
+        self.focus_label = QLabel("")
+        focus_layout.addWidget(self.focus_label, 1)
+        self.focus_button = QPushButton("Показать на карте")
+        self.focus_button.setObjectName("primary")
+        self.focus_button.clicked.connect(self.focus_current_points)
+        focus_layout.addWidget(self.focus_button)
+        self.focus_bar.hide()
+        transcript.addWidget(self.focus_bar)
+
         self.proposal_box = QFrame()
         self.proposal_box.setObjectName("proposal")
         proposal_layout = QVBoxLayout(self.proposal_box)
         proposal_heading = QHBoxLayout()
-        proposal_heading.addWidget(QLabel("Проверьте точки"))
+        self.proposal_title = QLabel("Проверьте точки")
+        proposal_heading.addWidget(self.proposal_title)
         self.proposal_messages = QComboBox()
         self.proposal_messages.setAccessibleName("Предложение из переписки")
         self.proposal_messages.setMinimumContentsLength(12)
@@ -200,6 +218,10 @@ class AssistantDialog(QDialog):
         self.proposal_details.setCheckable(True)
         self.proposal_details.toggled.connect(self.toggle_proposal_details)
         proposal_heading.addWidget(self.proposal_details)
+        self.actions_summary = QLabel("")
+        self.actions_summary.setWordWrap(True)
+        self.actions_summary.hide()
+        proposal_layout.addWidget(self.actions_summary)
         self.table = QTableWidget(0, 7)
         self.table.setHorizontalHeaderLabels(["Название", "Широта", "Долгота", "Глубина", "Фильтры", "Дебит", "Комментарий"])
         self.table.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -532,6 +554,29 @@ class AssistantDialog(QDialog):
             if last.get("mode") in {"create", "analyze"}:
                 self.mode.setCurrentIndex(1 if last["mode"] == "create" else 0)
         self.refresh_proposals()
+        self.refresh_focus_bar()
+
+    def refresh_focus_bar(self):
+        session = self.history.get(self.session_id)
+        ids = []
+        if session:
+            for message in reversed(session["messages"]):
+                if message["role"] == "assistant" and message.get("focus_ids"):
+                    ids = list(message["focus_ids"])
+                    break
+        self.focus_ids = ids
+        self.focus_bar.setVisible(bool(ids))
+        if ids:
+            self.focus_label.setText(f"Точки для показа на карте: {len(ids)}")
+            self.focus_button.setText(f"Показать на карте ({len(ids)})")
+
+    def focus_current_points(self):
+        if self.focus_ids:
+            self.points_focused.emit(list(self.focus_ids))
+            self.status.setText(f"Показано точек на карте: {len(self.focus_ids)}.")
+
+    def _has_non_create_actions(self, actions):
+        return any(action.get("type") != "create" for action in actions)
 
     def refresh_proposals(self):
         session = self.history.get(self.session_id)
@@ -540,8 +585,15 @@ class AssistantDialog(QDialog):
         self.proposal_messages.clear()
         if session:
             for index, message in enumerate(session["messages"]):
-                if message["role"] == "assistant" and message.get("points") and not message.get("applied"):
-                    title = f"Ответ {index // 2 + 1} · точек: {len(message['points'])}"
+                if message["role"] != "assistant" or message.get("applied"):
+                    continue
+                actions = message.get("actions") or []
+                points = message.get("points") or []
+                if self._has_non_create_actions(actions):
+                    title = f"Ответ {index // 2 + 1} · действий: {len(actions)}"
+                    self.proposal_messages.addItem(title, index)
+                elif points:
+                    title = f"Ответ {index // 2 + 1} · точек: {len(points)}"
                     self.proposal_messages.addItem(title, index)
         selected = self.proposal_messages.findData(preferred)
         self.proposal_messages.setCurrentIndex(selected if selected >= 0 else self.proposal_messages.count() - 1)
@@ -555,8 +607,13 @@ class AssistantDialog(QDialog):
         if session is None or index is None:
             self.clear_proposals()
             return
-        self.proposal_messages.setToolTip(session["messages"][index]["content"])
-        self.show_proposals(session["messages"][index]["points"], index)
+        message = session["messages"][index]
+        self.proposal_messages.setToolTip(message["content"])
+        actions = message.get("actions") or []
+        if self._has_non_create_actions(actions):
+            self.show_action_proposals(actions, index)
+        else:
+            self.show_proposals(message.get("points") or [], index)
 
     def remove_session(self):
         if self.session_id is None or QMessageBox.question(self, "Удалить сессию", "Удалить выбранную сессию без возможности восстановления? Точки карты сохранятся.", QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
@@ -586,20 +643,23 @@ class AssistantDialog(QDialog):
 
     def clear_proposals(self):
         self.proposals = []
+        self.proposed_actions = []
         self.proposal_message_index = None
         self.table.setRowCount(0)
+        self.actions_summary.clear()
+        self.actions_summary.hide()
         self.proposal_box.hide()
         self.apply.setEnabled(False)
 
     def busy(self, value):
         for widget in (self.attach_files, self.attach_folder, self.remove_files, self.import_review):
             widget.setEnabled(not value)
-        for widget in (self.send, self.mode, self.prompt, self.close_button, self.api_key, self.model, self.sessions, self.new_session, self.analyze_example, self.create_example, self.proposal_messages):
+        for widget in (self.send, self.mode, self.prompt, self.close_button, self.api_key, self.model, self.sessions, self.new_session, self.analyze_example, self.create_example, self.proposal_messages, self.focus_button):
             widget.setEnabled(not value)
         self.send.setEnabled(not value and not self.history.error)
         self.delete_session.setEnabled(not value and self.session_id is not None)
         self.clear_history.setEnabled(not value and bool(self.history.sessions or self.history.error))
-        self.apply.setEnabled(not value and bool(self.proposals))
+        self.apply.setEnabled(not value and bool(self.proposals or self.proposed_actions))
 
     def start_request(self, operation, callback):
         if self.worker is not None:
@@ -637,7 +697,12 @@ class AssistantDialog(QDialog):
         if not self.model.text().strip():
             self.model.setText(data.get("model", ""))
         self.model.setPlaceholderText("gpt://<Folder ID>/qwen4-35b-a3b" if yandex else "Название модели у провайдера")
-        self.provider.setText(f"Провайдер: {name}\nАдрес API: {self.provider_url}" if self.provider_url else "Провайдер не настроен на сервере карты.")
+        mcp_note = ""
+        if data.get("mcp_endpoint"):
+            base = getattr(self.api, "base_url", "") or getattr(getattr(self.api, "remote", None), "base_url", "")
+            mcp_url = f"{base.rstrip('/')}{data['mcp_endpoint']}" if base else str(data["mcp_endpoint"])
+            mcp_note = f"\nMCP-сервер: {mcp_url}"
+        self.provider.setText((f"Провайдер: {name}\nАдрес API: {self.provider_url}" if self.provider_url else "Провайдер не настроен на сервере карты.") + mcp_note)
         self.credentials_changed()
 
     def credentials_changed(self):
@@ -955,10 +1020,18 @@ class AssistantDialog(QDialog):
             return
         self.load_draft()
         self.refresh_proposals()
+        if data.get("focus_ids"):
+            self.points_focused.emit(list(data["focus_ids"]))
 
     def show_proposals(self, points, message_index=None):
         self.proposals = points
+        self.proposed_actions = []
         self.proposal_message_index = message_index
+        self.proposal_title.setText("Проверьте точки")
+        self.proposal_details.setVisible(True)
+        self.actions_summary.clear()
+        self.actions_summary.hide()
+        self.apply.setText("Добавить на карту")
         self.proposal_box.setVisible(bool(points))
         self.table.setRowCount(len(self.proposals))
         for row, point in enumerate(self.proposals):
@@ -966,17 +1039,59 @@ class AssistantDialog(QDialog):
                 value = point.get(field)
                 self.table.setItem(row, col, QTableWidgetItem("" if value is None else str(value)))
         self.table.resizeColumnsToContents()
+        self.table.setVisible(self.proposal_details.isChecked())
         self.apply.setEnabled(self.worker is None and bool(points))
+
+    def show_action_proposals(self, actions, message_index=None):
+        self.proposals = []
+        self.proposed_actions = list(actions)
+        self.proposal_message_index = message_index
+        self.proposal_title.setText(f"Проверьте изменения ({len(actions)})")
+        self.proposal_details.setVisible(False)
+        self.table.hide()
+        lines = [f"• {action.get('summary') or action.get('type', 'действие')}" for action in actions[:20]]
+        if len(actions) > 20:
+            lines.append(f"… и ещё {len(actions) - 20}")
+        self.actions_summary.setText("\n".join(lines))
+        self.actions_summary.show()
+        self.apply.setText("Применить изменения")
+        self.proposal_box.setVisible(bool(actions))
+        self.apply.setEnabled(self.worker is None and bool(actions))
 
     def toggle_proposal_details(self, checked):
         self.table.setVisible(checked)
         self.proposal_details.setText("Скрыть" if checked else "Показать")
 
     def save_points(self):
-        if self.proposals and self.worker is None:
+        if self.worker is not None:
+            return
+        if self.proposed_actions:
+            actions = copy.deepcopy(self.proposed_actions)
+            self.pending_application = (self.session_id, self.proposal_message_index)
+            self.status.setText("Применяем изменения на карте…")
+            self.start_request(lambda: self.api.ai_actions_apply(actions), self.actions_applied)
+            return
+        if self.proposals:
             points = list(self.proposals)
             self.pending_application = (self.session_id, self.proposal_message_index)
             self.start_request(lambda: self.api.import_points(points), self.saved)
+
+    def actions_applied(self, result):
+        session_id, message_index = self.pending_application or (self.session_id, self.proposal_message_index)
+        self.pending_application = None
+        self.clear_proposals()
+        summary = result.get("summary") or "Изменения применены."
+        focus_ids = list(result.get("focus_ids") or [])
+        self.map_changed.emit(focus_ids)
+        self.status.setText(summary)
+        if session_id is None or message_index is None:
+            self.answer.appendPlainText(summary)
+            return
+        try:
+            self.history.mark_applied(session_id, len(focus_ids), message_index, note=summary)
+            self.render_session()
+        except HistoryError as error:
+            self.answer.appendPlainText(f"{summary} {error}")
 
     def saved(self, points):
         session_id, message_index = self.pending_application or (self.session_id, self.proposal_message_index)

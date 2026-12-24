@@ -450,8 +450,17 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
             val point = it.optJSONObject("point") ?: JSONObject()
             "${point.optString("name")} · ${point.opt("lat")}, ${point.opt("lng")} · ${point.optString("deep")} м · ${point.optString("comments").take(1000)}"
         } else result.optString("answer")
-        s.put("updated_at", now).getJSONArray("messages").put(user)
-            .put(JSONObject().put("id", replyId).put("role", "assistant").put("content", summary).put("points", result.optJSONArray("points") ?: JSONArray()).put("applied", false))
+        val assistantMessage = JSONObject()
+            .put("id", replyId)
+            .put("role", "assistant")
+            .put("content", summary)
+            .put("points", result.optJSONArray("points") ?: JSONArray())
+            .put("applied", false)
+        if (files == null) {
+            result.optJSONArray("focus_ids")?.takeIf { it.length() > 0 }?.let { assistantMessage.put("focus_ids", it) }
+            result.optJSONArray("actions")?.takeIf { it.length() > 0 }?.let { assistantMessage.put("actions", it) }
+        }
+        s.put("updated_at", now).getJSONArray("messages").put(user).put(assistantMessage)
         current.put("sessions", JSONArray(current.getJSONArray("sessions").objects().filter { it.getString("id") != s.getString("id") } + s))
         repo.saveHistory(address, current)
         if (files != null) {
@@ -476,6 +485,58 @@ internal class NativeViewModel @JvmOverloads constructor(app: Application, val d
         repo.saveHistory(address, h)
         val added = repo.importPoints(address, points)
         message.put("applied", true); repo.saveHistory(address, h); publish(); notice("Сохранено точек: ${added.length()}"); sync()
+    }
+    fun focusPoints(ids: List<String>) {
+        if (ids.isEmpty()) return
+        val pointsMap = mutable.value.document.optJSONObject("points")
+        val matched = ids.distinct().mapNotNull { pointsMap?.optJSONObject(it) }
+        if (matched.isEmpty()) {
+            notice("Точки не найдены на карте. Попробуйте обновить синхронизацию.")
+            return
+        }
+        if (matched.size == 1) {
+            val pt = matched[0]
+            mutable.value = mutable.value.copy(focus = listOf(pt.getDouble("lat"), pt.getDouble("lng"), 15.0))
+            return
+        }
+        val minLat = matched.minOf { it.getDouble("lat") }
+        val maxLat = matched.maxOf { it.getDouble("lat") }
+        val minLng = matched.minOf { it.getDouble("lng") }
+        val maxLng = matched.maxOf { it.getDouble("lng") }
+        val span = maxOf(maxLat - minLat, maxLng - minLng)
+        val targetZoom = when {
+            span < 0.005 -> 15.0
+            span < 0.02 -> 13.0
+            span < 0.1 -> 11.0
+            span < 0.5 -> 9.0
+            else -> 7.0
+        }
+        mutable.value = mutable.value.copy(focus = listOf((minLat + maxLat) / 2, (minLng + maxLng) / 2, targetZoom))
+    }
+    fun applyAssistantActions(sessionId: String = ai.optString("sessionId"), messageIndex: Int = -1) = operation {
+        val address = server
+        val token = credentials.optString("serverToken")
+        val h = repo.history(address)
+        val s = h.getJSONArray("sessions").objects().find { it.optString("id") == sessionId } ?: return@operation
+        val messages = s.getJSONArray("messages").objects()
+        val message = if (messageIndex < 0) messages.lastOrNull() else messages.getOrNull(messageIndex)
+        require(message != null && message.optString("role") == "assistant" && !message.optBoolean("applied") && !message.optBoolean("dismissed"))
+        val actions = message.optJSONArray("actions") ?: JSONArray()
+        require(actions.length() > 0) { "Нет действий для применения" }
+        val result = withContext(Dispatchers.IO) {
+            repo.sync(address, token)
+            require(repo.points(address).getJSONObject("pending").length() == 0) { "Сначала завершите синхронизацию и разрешите конфликты" }
+            NativeApi(address, token).request("/ai/actions/apply", JSONObject().put("actions", actions)) as JSONObject
+        }
+        val summary = result.optString("summary").ifBlank { "Изменения применены." }
+        message.put("applied", true)
+        message.put("content", message.optString("content") + "\n" + summary)
+        repo.saveHistory(address, h)
+        publish()
+        notice(summary)
+        sync()
+        val focusIds = result.optJSONArray("focus_ids")?.let { arr -> (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotBlank() } }.orEmpty()
+        if (focusIds.isNotEmpty()) focusPoints(focusIds)
     }
     fun discardProposals(sessionId: String = ai.optString("sessionId"), messageIndex: Int = -1) = operation {
         val address = server

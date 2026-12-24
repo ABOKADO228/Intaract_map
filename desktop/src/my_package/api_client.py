@@ -105,6 +105,9 @@ class ApiClient:
     def ai_import_review(self, plan):
         return self.request("POST", "/ai/import/review", payload=plan, timeout=(5, 120))
 
+    def ai_actions_apply(self, actions):
+        return self.request("POST", "/ai/actions/apply", payload={"actions": actions}, timeout=(5, 120))
+
     def update_point(self, point):
         return self.request("PUT", "/points/" + quote(point["id"], safe=""), payload=point)
 

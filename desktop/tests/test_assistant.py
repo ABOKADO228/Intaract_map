@@ -399,6 +399,55 @@ class AssistantTest(unittest.TestCase):
         self.assertIn("прикреплено .car: 1", summary)
         self.assertIn("Пропущено: 1", summary)
 
+    def test_mcp_focus_ids_and_action_proposals_apply_flow(self):
+        actions = [
+            {"type": "update", "point_id": "p1", "patch": {"deep": "60 м"}, "summary": "Обновить «Рекково»: глубина → 60 м"},
+            {"type": "recolor", "point_ids": ["p1", "p2"], "color": "#ff4757", "summary": "Перекрасить 2 точ. в цвет #ff4757"},
+        ]
+        self.api.ai_chat.return_value = {
+            "demo": False,
+            "answer": "Показал точки и подготовил изменения.",
+            "points": [],
+            "focus_ids": ["p1", "p2"],
+            "actions": actions,
+            "tools_used": ["search_points", "show_points", "propose_update_point"],
+        }
+        self.api.ai_actions_apply.return_value = {
+            "created": [],
+            "updated": [{"id": "p1", "lat": 59.45, "lng": 29.28, "deep": "60 м"}],
+            "recolored": ["p1", "p2"],
+            "deleted": [],
+            "focus_ids": ["p1", "p2"],
+            "summary": "Применено — обновлено: 1, перекрашено: 2.",
+        }
+
+        focused = []
+        changed = []
+        self.dialog.points_focused.connect(focused.append)
+        self.dialog.map_changed.connect(changed.append)
+
+        self.dialog.api_key.setText("test-key")
+        self.dialog.model.setText("test-model")
+        self.dialog.mode.setCurrentIndex(1)
+        self.dialog.prompt.setPlainText("Покажи и обнови Рекково")
+        self.ask()
+
+        self.assertEqual(focused, [["p1", "p2"]])
+        self.assertFalse(self.dialog.focus_bar.isHidden())
+        self.assertIn("Показать на карте (2)", self.dialog.focus_button.text())
+        self.dialog.focus_button.click()
+        self.assertEqual(focused, [["p1", "p2"], ["p1", "p2"]])
+
+        self.assertEqual(self.dialog.apply.text(), "Применить изменения")
+        self.assertTrue(self.dialog.apply.isEnabled())
+        self.assertIn("Обновить «Рекково»", self.dialog.actions_summary.text())
+
+        self.dialog.save_points()
+        self.wait_finished()
+        self.api.ai_actions_apply.assert_called_once_with(actions)
+        self.assertEqual(changed, [["p1", "p2"]])
+        self.assertIn("Применено — обновлено: 1, перекрашено: 2.", self.dialog.answer.toPlainText())
+
 
 if __name__ == "__main__":
     unittest.main()

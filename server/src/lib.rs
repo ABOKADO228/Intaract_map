@@ -9,6 +9,7 @@ mod error;
 mod geocoder;
 mod handlers;
 pub mod legacy;
+mod mcp;
 mod models;
 mod schema;
 

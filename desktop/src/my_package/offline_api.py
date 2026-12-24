@@ -370,6 +370,12 @@ class OfflineApi:
         self._require_assistant_connection()
         return self.remote.ai_import_review(plan)
 
+    def ai_actions_apply(self, actions):
+        self._require_assistant_connection()
+        result = self.remote.ai_actions_apply(actions)
+        self.sync()
+        return result
+
     def export_legacy_archive(self):
         self.sync()
         if not self.online or self.pending_count:
