@@ -222,7 +222,7 @@ class AssistantDialog(QDialog):
         self.mode.setMaximumWidth(210)
         tools.addWidget(self.mode)
         self.attach_files = QPushButton("Прикрепить файлы")
-        self.attach_files.setToolTip("CAR/GIS/LAS/GDDF, ZIP/RAR/7Z · до 100 файлов / 24 MiB")
+        self.attach_files.setToolTip("CAR/GDDF, ZIP/RAR/7Z · до 100 файлов / 24 MiB")
         self.attach_files.clicked.connect(self.choose_files)
         tools.addWidget(self.attach_files)
         tools.addStretch()
@@ -651,7 +651,7 @@ class AssistantDialog(QDialog):
         self.start_request(lambda: self.api.ai_chat(prompt, mode, api_key=api_key, model=model, history=history), self.show_reply)
 
     def choose_files(self):
-        paths, _ = QFileDialog.getOpenFileNames(self, "Файлы для создания точек", "", "Замеры и архивы (*.car *.gis *.las *.gddf *.zip *.rar *.7z);;Архивы (*.zip *.rar *.7z);;Все файлы (*)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Файлы для создания точек", "", "Замеры и архивы (*.car *.gddf *.zip *.rar *.7z);;Архивы (*.zip *.rar *.7z);;Все файлы (*)")
         if paths:
             self.set_attachments(paths)
 

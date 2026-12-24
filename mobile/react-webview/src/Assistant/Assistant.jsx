@@ -284,7 +284,7 @@ export default function Assistant({ api, serverUrl, online = true, onConnect, on
                 </div>
                 <form className="assistant-composer" onSubmit={ask}>
                     <details className="composer-attachments"><summary>Прикрепить файлы{attachments.length ? ` · ${attachments.length}` : ''}</summary>
-                    <label className="import-picker"><input aria-label="Файлы для создания точек" type="file" multiple accept=".car,.gis,.las,.gddf,.zip,.rar,.7z" disabled={busy || !api || !online} onChange={e => {
+                    <label className="import-picker"><input aria-label="Файлы для создания точек" type="file" multiple accept=".car,.gddf,.zip,.rar,.7z" disabled={busy || !api || !online} onChange={e => {
                         const files = Array.from(e.target.files); e.target.value = '';
                         if (!files.length || (importPlan && !window.confirm('Заменить файлы? Правки текущего импорта будут сброшены.'))) return;
                         setAttachments(files); setImportPlan(null);

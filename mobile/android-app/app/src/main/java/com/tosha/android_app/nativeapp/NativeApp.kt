@@ -272,7 +272,7 @@ internal fun NativeApp(vm: NativeViewModel) {
     }
 }
 
-private val TEXT_ATTACHMENT_EXTENSIONS = setOf("car", "gis", "las", "gddf", "txt", "csv", "json", "log", "md")
+private val TEXT_ATTACHMENT_EXTENSIONS = setOf("car", "gddf", "txt", "csv", "json", "log", "md")
 
 private fun openLocalAttachment(context: Context, file: File, displayName: String, vm: NativeViewModel) {
     val extension = displayName.substringAfterLast('.', "").lowercase()

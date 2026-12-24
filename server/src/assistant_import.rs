@@ -219,13 +219,8 @@ pub(crate) async fn preview(
             let entries = unpack(files)?;
             let summaries: BTreeMap<_, _> = entries
                 .iter()
-                .filter(|(path, _)| matches!(suffix(path).as_str(), "car" | "gis" | "las"))
-                .map(|(path, data)| {
-                    (
-                        path.clone(),
-                        measurements::summarize(&text(data), suffix(path) == "las"),
-                    )
-                })
+                .filter(|(path, _)| suffix(path) == "car")
+                .map(|(path, data)| (path.clone(), measurements::summarize(&text(data))))
                 .collect();
             Ok((entries, summaries))
         }
@@ -357,7 +352,7 @@ pub(crate) async fn preview(
         if used.contains(path) {
             continue;
         }
-        if matches!(suffix(path).as_str(), "car" | "gis" | "las") {
+        if suffix(path) == "car" {
             let summary = &summaries[path];
             for warning in &summary.warnings {
                 plan.warnings.push(format!("{}: {warning}", basename(path)));
@@ -399,12 +394,12 @@ pub(crate) async fn preview(
         } else if !matches!(suffix(path).as_str(), "gddf" | "db")
             && basename(path) != "manifest.json"
         {
-            plan.warnings.push(format!("Не обработан файл: {path}. Поддерживаются CAR, GIS, LAS, GDDF и архивы ZIP/RAR/7Z с ними или data.db + files/."));
+            plan.warnings.push(format!("Не обработан файл: {path}. Поддерживаются CAR, GDDF и архивы ZIP/RAR/7Z с ними или data.db + files/."));
         }
     }
     if plan.rows.is_empty() {
         return Err(bad(
-            "Точки не найдены. Загрузите CAR/GIS/LAS/GDDF или архив ZIP/RAR/7Z с замерами либо data.db + files/.",
+            "Точки не найдены. Загрузите CAR/GDDF или архив ZIP/RAR/7Z с CAR либо data.db + files/.",
         ));
     }
     for key in used {

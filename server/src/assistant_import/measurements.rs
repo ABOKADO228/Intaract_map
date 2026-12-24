@@ -1,4 +1,4 @@
-//! Local selection of useful metadata; raw log curves never go to the provider.
+//! Local selection of useful CAR metadata; raw log curves never go to the provider.
 use regex::Regex;
 use serde_json::json;
 use std::{collections::HashSet, sync::LazyLock};
@@ -17,7 +17,7 @@ static FIELD: LazyLock<Regex> = LazyLock::new(|| {
         r"расстояние\s+от\s+точки\s+отбивки\s+меток\s+до\s+устья\s+скважины|",
         r"well|loc|fld|cnty|prov|stat|ctry|uwi|api|name|location|address|settlement|",
         r"lat(?:itude)?|lng|lon(?:gitude)?|long|coord(?:inates)?|",
-        r"depth|td|strt|stop|step|null|wrap|filter\w*|debit|yield|flow|date|comments?|remark\w*",
+        r"depth|td|filter\w*|debit|yield|flow|date|comments?|remark\w*",
         r")(?:\b|[.:>])"
     ))
     .unwrap()
@@ -31,18 +31,14 @@ pub(super) struct Summary {
 }
 
 /// Keep source labels/units verbatim so conflicting values remain visible to the AI.
-pub(super) fn summarize(text: &str, las: bool) -> Summary {
+pub(super) fn summarize(text: &str) -> Summary {
     let mut metadata = Vec::new();
     let mut seen = HashSet::new();
     let mut size = 0;
     let mut limited = false;
-    let mut section = String::new();
-    let mut first_curve = true;
     let mut depth_column = None;
     let mut depth_unit = String::new();
     let mut awaiting_units = false;
-    let mut null = -999.25;
-    let mut wrapped = false;
     let mut minimum = f64::INFINITY;
     let mut maximum = f64::NEG_INFINITY;
     let mut count = 0usize;
@@ -52,97 +48,39 @@ pub(super) fn summarize(text: &str, las: bool) -> Summary {
         if line.is_empty() {
             continue;
         }
-        if las && line.starts_with('~') {
-            section = line[1..].trim().to_ascii_uppercase();
-            if section.starts_with('C') {
-                first_curve = true;
-                depth_column = None;
-            }
-            continue;
-        }
-        if las && line.starts_with('#') {
-            continue;
-        }
-        if las && section.starts_with('C') {
-            if first_curve {
-                first_curve = false;
-                if DEPTH.is_match(line) {
-                    depth_column = Some(0);
-                    depth_unit = line
-                        .split_once('.')
-                        .map(|(_, rest)| {
-                            rest.split(':')
-                                .next()
-                                .unwrap_or("")
-                                .split_whitespace()
-                                .next()
-                                .unwrap_or("")
-                                .trim_end_matches(':')
-                                .to_string()
-                        })
-                        .unwrap_or_default();
-                }
-            }
-            continue;
-        }
         let columns: Vec<_> = line.split_whitespace().collect();
-        let is_data = !las || (section.starts_with('A') && !wrapped);
-        if is_data {
-            // CAR/GIS tables must explicitly identify the depth column.
-            if !las {
-                if let Some(index) = columns
-                    .iter()
-                    .position(|v| DEPTH.is_match(v.trim_matches('"')))
-                    && !line.contains([':', '='])
-                    && columns.iter().all(|v| number(v).is_none())
-                {
-                    depth_column = Some(index);
-                    depth_unit.clear();
-                    awaiting_units = true;
-                } else if awaiting_units {
-                    if let Some(unit) = depth_column
-                        .and_then(|index| columns.get(index))
-                        .and_then(|v| unit(v))
-                    {
-                        depth_unit = unit.into();
-                    }
-                    awaiting_units = false;
-                }
-            }
-            if let Some(index) = depth_column
-                && columns.len() > index
-                && columns.iter().all(|v| number(v).is_some())
+        // CAR tables must explicitly identify the depth column.
+        if let Some(index) = columns
+            .iter()
+            .position(|v| DEPTH.is_match(v.trim_matches('"')))
+            && !line.contains([':', '='])
+            && columns.iter().all(|v| number(v).is_none())
+        {
+            depth_column = Some(index);
+            depth_unit.clear();
+            awaiting_units = true;
+        } else if awaiting_units {
+            if let Some(unit) = depth_column
+                .and_then(|index| columns.get(index))
+                .and_then(|v| unit(v))
             {
-                let depth = number(columns[index]).unwrap();
-                if depth >= 0.0 && depth != null {
-                    minimum = minimum.min(depth);
-                    maximum = maximum.max(depth);
-                    count += 1;
-                }
-                continue;
+                depth_unit = unit.into();
             }
+            awaiting_units = false;
         }
-        if las && section.starts_with('A') {
+        if let Some(index) = depth_column
+            && columns.len() > index
+            && columns.iter().all(|v| number(v).is_some())
+        {
+            let depth = number(columns[index]).unwrap();
+            if depth >= 0.0 {
+                minimum = minimum.min(depth);
+                maximum = maximum.max(depth);
+                count += 1;
+            }
             continue;
         }
         if FIELD.is_match(line) {
-            if las && line.to_ascii_uppercase().starts_with("WRAP.") {
-                wrapped = line.split_once('.').is_some_and(|(_, rest)| {
-                    rest.split(':')
-                        .next()
-                        .unwrap_or("")
-                        .trim()
-                        .eq_ignore_ascii_case("YES")
-                });
-            }
-            if las && line.to_ascii_uppercase().starts_with("NULL.") {
-                null = line
-                    .split_once('.')
-                    .and_then(|(_, rest)| {
-                        rest.split(':').next()?.split_whitespace().find_map(number)
-                    })
-                    .unwrap_or(null);
-            }
             // Normalize control/whitespace and bound both individual fields and total context.
             let printable: String = line
                 .chars()
@@ -218,7 +156,7 @@ mod tests {
             "Участок работ 009_васкелово\n№ скв 009\nПосёлок: Васкелово\nГлубина: 150 м\nФильтры: 120–140 м\nДебит: 2 м3/ч\nГамма Глубина\n{}\n7 140,5\nПримечание: вода прозрачная",
             "987654321 12.5\n".repeat(10000)
         );
-        let summary = summarize(&raw, false);
+        let summary = summarize(&raw);
         assert!(summary.warnings.is_empty());
         assert!(summary.content.len() < 2000);
         assert!(!summary.content.contains("987654321"));
@@ -239,25 +177,10 @@ mod tests {
     }
 
     #[test]
-    fn las_preserves_source_fields_units_and_excludes_null_depths_and_curve_metadata() {
-        let raw = "~V\nWRAP. NO : unwrapped\n~W\nWELL. 1373 :СКВАЖИНА\nLOC. Юкки :ПОЛОЖЕНИЕ\nSTOP.FT 500 :end\nNULL. 9999 :missing\n~C\nDEPT.FT :depth\nGR.API :gamma\n~A\n100 45\n500 78\n9999 1\n-999.25 1\n";
-        let summary = summarize(raw, true);
-        let value: Value = serde_json::from_str(&summary.content).unwrap();
-        assert!(summary.content.contains("Юкки"));
-        assert!(summary.content.contains("STOP.FT 500"));
-        assert!(!summary.content.contains("GR.API"));
-        assert_eq!(
-            value["measured_depth_range"],
-            json!({"min":100.0,"max":500.0,"samples":2,"unit":"FT"})
-        );
-    }
-
-    #[test]
     fn car_quoted_column_names_and_units_keep_measured_depth_and_mouth_offset() {
-        // Same layout as the supplied CAR, with identifying details replaced.
         let raw = "Участок работ 2418.посёлок.улица 7.\nДата 15.12.2026\n№ скв 2418.посёлок.улица 7.\nРасстояние от точки отбивки меток до устья скважины -1.9\n\nГлубина Гамма КС ПС Скорость Метка\n\"Depth\" \"Gamma\" \"KS\" \"PS\" \"м/ч\" \"№№\"\n\"Meters\" \"mkR/h\" \"mV\" \"mV\" \"v\" \"№№\"\n1.94 35 4886.89 682.00 6.00 0.00\n90.49 58 264.16 744.00 288.00 8.00";
         let (encoded, _, _) = encoding_rs::WINDOWS_1251.encode(raw);
-        let summary = summarize(&super::super::text(&encoded), false);
+        let summary = summarize(&super::super::text(&encoded));
         let value: Value = serde_json::from_str(&summary.content).unwrap();
         assert_eq!(
             value["measured_depth_range"],
@@ -270,40 +193,23 @@ mod tests {
     }
 
     #[test]
-    fn unknown_or_wrapped_depth_columns_do_not_invent_depth() {
-        for (raw, las) in [
-            ("1 999\n2 888", false),
-            ("~C\nGR.API :gamma\nDEPT.M :depth\n~A\n1 999\n2 888", true),
-            (
-                "~V\nWRAP. YES\n~C\nDEPT.M :depth\nGR.API :gamma\n~A\n100\n9999\n101\n8888",
-                true,
-            ),
-        ] {
-            let summary = summarize(raw, las);
-            let value: Value = serde_json::from_str(&summary.content).unwrap();
-            assert!(value["measured_depth_range"].is_null());
-            assert!(!summary.content.contains("999"));
-        }
-    }
-
-    #[test]
-    fn las_without_units_does_not_use_the_curve_description_as_a_unit() {
-        let summary = summarize("~C\nDEPT. :depth\n~A\n1 8\n2 9", true);
+    fn unknown_depth_columns_do_not_invent_depth() {
+        let summary = summarize("1 999\n2 888");
         let value: Value = serde_json::from_str(&summary.content).unwrap();
-        assert_eq!(value["measured_depth_range"]["max"], 2.0);
-        assert!(value["measured_depth_range"]["unit"].is_null());
+        assert!(value["measured_depth_range"].is_null());
+        assert!(!summary.content.contains("999"));
     }
 
     #[test]
     fn unknown_data_is_not_forwarded_and_limits_are_explicit_and_utf8_safe() {
-        let summary = summarize("private raw blob", false);
+        let summary = summarize("private raw blob");
         assert!(!summary.content.contains("private raw blob"));
         assert_eq!(summary.warnings.len(), 1);
         let raw = (0..100)
             .map(|i| format!("Комментарий: {i} {}", "я".repeat(800)))
             .collect::<Vec<_>>()
             .join("\n");
-        let summary = summarize(&raw, false);
+        let summary = summarize(&raw);
         assert_eq!(summary.warnings.len(), 1);
         assert!(summary.content.len() < 24000);
         let value: Value = serde_json::from_str(&summary.content).unwrap();

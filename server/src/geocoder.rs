@@ -345,7 +345,7 @@ fn shorten_display_name(raw: &str) -> String {
 fn clean_place_text(raw: &str) -> String {
     let without_ext = raw
         .rsplit_once('.')
-        .filter(|(_, ext)| matches!(ext.to_lowercase().as_str(), "car" | "gis" | "las"))
+        .filter(|(_, ext)| ext.eq_ignore_ascii_case("car"))
         .map(|(stem, _)| stem)
         .unwrap_or(raw);
     let step = STRIP_BOREHOLE.replace_all(without_ext, " ");

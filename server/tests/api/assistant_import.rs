@@ -814,3 +814,19 @@ async fn geocoder_fills_missing_coordinates_by_settlement_name_with_explicit_rev
             .contains("Координаты определены приблизительно")
     );
 }
+
+#[tokio::test]
+async fn only_car_measurement_format_is_supported_gis_and_las_are_rejected() {
+    let app = app(None).await;
+    for filename in ["sample.gis", "sample.las"] {
+        let (status, bytes) = call(
+            &app,
+            "POST",
+            "/ai/import/preview",
+            json!({"files":[upload(filename, b"lat: 59.93\nlng: 30.34")]}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{filename}");
+        assert!(value(&bytes)["error"].as_str().unwrap().contains("CAR"));
+    }
+}

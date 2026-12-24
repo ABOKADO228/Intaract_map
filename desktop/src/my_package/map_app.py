@@ -674,8 +674,8 @@ class MapApp(QMainWindow):
             "Импорт данных",
             str(Path.home()),
             (
-                "Все поддерживаемые (*.zip *.rar *.gddf *.gis *.las *.car);;"
-                "Файлы замеров (*.gis *.las *.car);;"
+                "Все поддерживаемые (*.zip *.rar *.gddf *.car);;"
+                "Файлы замеров (*.car);;"
                 "Архив с точками и файлами (*.zip *.rar);;"
                 "Geo Drilling Data Format (*.gddf);;"
                 "Все файлы (*)"
@@ -753,7 +753,7 @@ class MapApp(QMainWindow):
             self,
             "Импорт файлов замеров",
             str(Path.home()),
-            "Файлы замеров (*.gis *.las *.car);;Все файлы (*)",
+            "Файлы замеров (*.car);;Все файлы (*)",
         )
 
         if file_paths:
