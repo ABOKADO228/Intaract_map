@@ -572,11 +572,11 @@ fn mcp_write_tool_specs() -> Vec<Value> {
                 "properties": {
                     "lat": { "type": "number", "description": "Широта WGS84 (-90..90)" },
                     "lng": { "type": "number", "description": "Долгота WGS84 (-180..180)" },
-                    "name": { "type": "string", "description": "Название точки / скважины / посёлка" },
+                    "name": { "type": "string", "description": "Только название посёлка/населённого пункта без лишнего (например «Лужки», «Вишневка»)" },
                     "deep": { "type": "string", "description": "Глубина скважины" },
                     "filters": { "type": "string", "description": "Интервалы фильтров" },
                     "debit": { "type": "string", "description": "Дебит скважины" },
-                    "comments": { "type": "string", "description": "Краткий комментарий: лаконично «Посёлок <название>» (без длинных пояснений)" },
+                    "comments": { "type": "string", "description": "Оставляй пустым, если пользователь явно не указал комментарий" },
                     "color": { "type": "string", "description": "HEX-цвет маркера, например #4361ee" }
                 }
             }
@@ -643,11 +643,11 @@ fn chat_propose_tool_specs() -> Vec<Value> {
                 "properties": {
                     "lat": { "type": "number", "description": "Широта WGS84 (опционально, если указан посёлок)" },
                     "lng": { "type": "number", "description": "Долгота WGS84 (опционально, если указан посёлок)" },
-                    "name": { "type": "string", "description": "Название точки / скважины / посёлка" },
+                    "name": { "type": "string", "description": "Только название посёлка/населённого пункта без лишнего (например «Лужки», «Вишневка»)" },
                     "deep": { "type": "string", "description": "Глубина скважины" },
                     "filters": { "type": "string", "description": "Интервалы фильтров" },
                     "debit": { "type": "string", "description": "Дебит скважины" },
-                    "comments": { "type": "string", "description": "Краткий комментарий: лаконично «Посёлок <название>» (без длинных пояснений)" },
+                    "comments": { "type": "string", "description": "Оставляй пустым, если пользователь явно не указал комментарий" },
                     "color": { "type": "string", "description": "HEX-цвет маркера (по умолчанию #4361ee)" }
                 }
             }
@@ -1427,7 +1427,8 @@ async fn build_point_from_args(
         geocode_note = Some(outcome.review_note());
     }
 
-    let comments = crate::assistant::concise_ai_comment(comments.as_deref(), name.as_deref(), None);
+    let name = crate::assistant::clean_settlement_name(name.as_deref());
+    let comments = crate::assistant::sanitize_ai_comment(comments.as_deref());
 
     let mut pt = Point {
         id: uuid::Uuid::new_v4().to_string(),

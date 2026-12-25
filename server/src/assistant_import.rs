@@ -520,11 +520,8 @@ pub(crate) async fn preview(
                         issues.push(format!("Не найдены полные координаты WGS84. {answer}"));
                     }
                 }
-                p["comments"] = json!(crate::assistant::concise_ai_comment(
-                    p["comments"].as_str(),
-                    p["name"].as_str(),
-                    Some(basename(path)),
-                ));
+                p["name"] = json!(crate::assistant::clean_settlement_name(p["name"].as_str()));
+                p["comments"] = Value::Null;
                 if p.get("color")
                     .and_then(Value::as_str)
                     .map(str::trim)

@@ -164,7 +164,9 @@ async fn large_car_sends_only_summary_and_retains_original_attachment_after_conf
     let (encoded, _, _) = encoding_rs::WINDOWS_1251.encode(&raw);
     assert!(encoded.len() > 48000);
     let plan = preview(&app, vec![upload("2418.петровское.car", &encoded)]).await;
-    assert_eq!(plan["rows"][0]["point"]["name"], "Петровское, скв. 2418");
+    assert_eq!(plan["rows"][0]["point"]["name"], "Петровское");
+    assert!(plan["rows"][0]["point"]["comments"].is_null());
+    assert_eq!(plan["rows"][0]["point"]["color"], "#ffa502");
     assert_eq!(plan["rows"][0]["point"]["deep"], "130");
     assert_eq!(plan["rows"][0]["point"]["filters"], "110–125 м");
     assert!(
