@@ -1,6 +1,7 @@
 """Login and server-owned account management. Password work runs outside the UI thread."""
 from pathlib import Path
 from PyQt5.QtCore import Qt, QThread, pyqtSignal
+from PyQt5.QtGui import QIcon
 from PyQt5.QtWidgets import (QButtonGroup, QCheckBox, QComboBox, QDialog, QFormLayout, QFrame, QHBoxLayout,
                             QLabel, QLineEdit, QMessageBox, QPushButton, QScrollArea,
                             QRadioButton, QSizePolicy, QVBoxLayout, QWidget)
@@ -35,7 +36,7 @@ class LoginDialog(QDialog):
         self.settings = dict(settings)
         self.api = None
         self.worker = None
-        self.setWindowTitle("Вход в Intaract Map Desktop")
+        self.setWindowTitle("Вход в BurMap")
         self.resize(520, 700)
         self.setMinimumWidth(440)
         self.setStyleSheet("""
@@ -71,11 +72,28 @@ class LoginDialog(QDialog):
         content = QVBoxLayout(card)
         content.setContentsMargins(28, 28, 28, 28)
         content.setSpacing(12)
-        for text, name in [("INTARACT MAP", "brand"), ("Вход в приложение", "title"), ("Подключитесь к своей рабочей карте", "subtitle")]:
+        header_row = QHBoxLayout()
+        header_row.setContentsMargins(0, 0, 0, 0)
+        header_row.setSpacing(12)
+        mark = QLabel()
+        mark.setFixedSize(44, 44)
+        mark.setAlignment(Qt.AlignCenter)
+        mark.setPixmap(QIcon(str(Path(RESOURCES_DIR) / "assets" / "ico.ico")).pixmap(44, 44))
+        header_row.addWidget(mark)
+        header_text = QVBoxLayout()
+        header_text.setContentsMargins(0, 0, 0, 0)
+        header_text.setSpacing(2)
+        for text, name in [("BurMap", "brand"), ("Вход в приложение", "title")]:
             label = QLabel(text)
             label.setObjectName(name)
             label.setWordWrap(True)
-            content.addWidget(label)
+            header_text.addWidget(label)
+        header_row.addLayout(header_text, 1)
+        content.addLayout(header_row)
+        subtitle = QLabel("Подключитесь к своей рабочей карте")
+        subtitle.setObjectName("subtitle")
+        subtitle.setWordWrap(True)
+        content.addWidget(subtitle)
         self.role_selector = QFrame()
         self.role_selector.setObjectName("roleSelector")
         roles = QHBoxLayout(self.role_selector)

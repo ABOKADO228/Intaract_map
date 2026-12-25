@@ -174,11 +174,11 @@ def install_widget_style(app):
     installed = getattr(app, "_intaract_focus_style", None)
     if installed is not None:
         return installed
-    app.setApplicationName("Intaract Map Desktop")
+    app.setApplicationName("BurMap")
     app.setWindowIcon(QIcon(str(Path(RESOURCES_DIR) / "assets" / "ico.ico")))
     if sys.platform == "win32":
         import ctypes
-        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Intaract.Map.Desktop")
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("BurMap.Desktop")
     # Give the proxy its own base style; QApplication owns its current style.
     base = QStyleFactory.create(app.style().objectName())
     style = SoftFocusStyle(base) if base is not None else SoftFocusStyle()

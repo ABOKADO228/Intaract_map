@@ -1,4 +1,4 @@
-# Intaract Map
+# BurMap
 
 Интерактивная карта скважин. Репозиторий объединяет настольную и мобильную версии приложения.
 
@@ -6,9 +6,9 @@
 
 | Проект | Технологии | Документация |
 | --- | --- | --- |
-| ![Desktop](assets/branding/desktop.svg) Intaract Map Desktop | Python, PyQt5, Leaflet | [desktop/README.md](desktop/README.md) |
-| ![Mobile](assets/branding/mobile.svg) Intaract Map Mobile | Android, Kotlin, Jetpack Compose, MapLibre Native | [mobile/README.md](mobile/README.md) |
-| ![Server](assets/branding/server.svg) Intaract Map Server | Rust, Axum, SeaORM, PostgreSQL | [server/README.md](server/README.md) |
+| ![Desktop](assets/branding/desktop.png) BurMap Desktop | Python, PyQt5, Leaflet | [desktop/README.md](desktop/README.md) |
+| ![Mobile](assets/branding/mobile.png) BurMap Mobile | Android, Kotlin, Jetpack Compose, MapLibre Native | [mobile/README.md](mobile/README.md) |
+| ![Server](assets/branding/server.png) BurMap Server | Rust, Axum, SeaORM, PostgreSQL | [server/README.md](server/README.md) |
 
 Требования, установка, запуск, развёртывание и тесты описаны в README соответствующего проекта.
 

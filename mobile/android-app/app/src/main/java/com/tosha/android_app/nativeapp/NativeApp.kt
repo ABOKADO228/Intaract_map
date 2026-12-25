@@ -7,6 +7,7 @@ import android.webkit.MimeTypeMap
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,6 +22,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +33,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tosha.android_app.R
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -80,8 +83,13 @@ internal fun NativeApp(vm: NativeViewModel) {
                 Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.Center) {
                     Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Color.White), modifier = Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("INTARACT MAP", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
-                            Text("Вход в приложение", style = MaterialTheme.typography.headlineSmall)
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Image(painterResource(R.drawable.ic_brand_logo), contentDescription = "BurMap", modifier = Modifier.size(44.dp))
+                                Column {
+                                    Text("BurMap", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                                    Text("Вход в приложение", style = MaterialTheme.typography.headlineSmall)
+                                }
+                            }
                             Text("Подключитесь к своей рабочей карте", style = MaterialTheme.typography.bodyMedium, color = Color(0xFF73867C))
                             Spacer(Modifier.height(4.dp))
                             if (!state.ready) Text("Подготавливаем локальные данные…")
@@ -108,9 +116,12 @@ internal fun NativeApp(vm: NativeViewModel) {
         Box(Modifier.fillMaxSize()) {
             NativeMap(vm, state, Modifier.fillMaxSize(), { openPoint(it) }, { openPoint(null) })
             Surface(shape = MaterialTheme.shapes.large, tonalElevation = 2.dp, modifier = Modifier.statusBarsPadding().padding(16.dp).align(Alignment.TopStart)) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    Text("Intaract Map", style = MaterialTheme.typography.titleSmall)
-                    Text("${if (state.online) "На связи" else "Офлайн"} · Точек: ${state.document.getJSONObject("points").length()}", style = MaterialTheme.typography.labelSmall)
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Image(painterResource(R.drawable.ic_brand_logo), contentDescription = null, modifier = Modifier.size(32.dp))
+                    Column {
+                        Text("BurMap", style = MaterialTheme.typography.titleSmall)
+                        Text("${if (state.online) "На связи" else "Офлайн"} · Точек: ${state.document.getJSONObject("points").length()}", style = MaterialTheme.typography.labelSmall)
+                    }
                 }
             }
             FilledTonalButton(onClick = { screen = "menu" }, modifier = Modifier.statusBarsPadding().padding(16.dp).align(Alignment.TopEnd).semantics { contentDescription = "Открыть меню" }) { Text("☰") }
@@ -126,7 +137,7 @@ internal fun NativeApp(vm: NativeViewModel) {
             Column(Modifier.fillMaxWidth().then(if (fullPage) Modifier.fillMaxSize().safeDrawingPadding() else Modifier.fillMaxHeight(0.92f)).imePadding().then(if (screen in listOf("assistant", "points")) Modifier else Modifier.verticalScroll(sheetScroll)).padding(horizontal = 20.dp).padding(top = 12.dp, bottom = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     if (fullPage && screen != "menu") TextButton(onClick = { screen = when (screen) { "users", "server" -> "admin"; "controls" -> "settings"; else -> "menu" } }, enabled = !state.busy) { Text("‹ Назад") }
-                    if (!fullPage || screen == "menu") Text("Intaract Map", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    if (!fullPage || screen == "menu") Text("BurMap", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     TextButton(onClick = { if (screen == "point") vm.updateMap(JSONObject().put("editorOpen", false)); close() }, enabled = !state.busy) { Text(if (fullPage) "На карту" else "Закрыть") }
                 }
                 Text(when (screen) { "menu" -> "Меню"; "admin" -> "Админ-меню"; "profile" -> "Профиль"; "settings" -> "Настройки"; "controls" -> "Управление"; "server" -> "Настройки сервера"; "users" -> "Пользователи"; "connection" -> "Подключение"; "maps" -> "Карты и синхронизация"; "point" -> "Точка"; "points" -> "Точки на карте"; else -> "Помощник" }, style = MaterialTheme.typography.headlineSmall)

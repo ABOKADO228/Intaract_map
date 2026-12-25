@@ -34,7 +34,7 @@ internal class NativeApi(server: String, private val password: String) {
         c.instanceFollowRedirects = false
         c.connectTimeout = 8000; c.readTimeout = if (path == "/health" || path.startsWith("/auth/")) 10000 else if (path.startsWith("/ai/import/")) 300000 else 180000
         c.setRequestProperty("Authorization", credentials)
-        c.setRequestProperty("User-Agent", "IntaractMap/2.0 (+https://github.com/ABOKADO228/Intaract_map)")
+        c.setRequestProperty("User-Agent", "BurMap/2.0 (+https://github.com/ABOKADO228/Intaract_map)")
         c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
         try {
             c.requestMethod = method ?: if (body == null) "GET" else "POST"
@@ -64,7 +64,7 @@ internal class NativeApi(server: String, private val password: String) {
         c.instanceFollowRedirects = false
         c.connectTimeout = 8000; c.readTimeout = 60000
         c.setRequestProperty("Authorization", credentials)
-        c.setRequestProperty("User-Agent", "IntaractMap/2.0 (+https://github.com/ABOKADO228/Intaract_map)")
+        c.setRequestProperty("User-Agent", "BurMap/2.0 (+https://github.com/ABOKADO228/Intaract_map)")
         try {
             c.requestMethod = "GET"
             val status = c.responseCode

@@ -64,7 +64,7 @@ export default function AuthApp() {
         try { await createApi(previous.serverUrl, previous.serverToken)('/auth/logout', {}); } catch { /* Local logout is immediate; server sessions also expire. */ }
     }
     if (!session) return <main className="auth-screen"><section className="map-settings-panel auth-card" aria-labelledby="login-title">
-        <p className="settings-eyebrow">INTARACT MAP</p><h2 id="login-title">Вход в приложение</h2>
+        <p className="settings-eyebrow">BurMap</p><h2 id="login-title">Вход в приложение</h2>
         <p className="auth-subtitle">Подключитесь к своей рабочей карте</p>
         <form onSubmit={signIn}><fieldset disabled={busy}>
             <fieldset className="auth-roles"><legend>Войти как</legend>
@@ -88,7 +88,7 @@ export default function AuthApp() {
     }
     const showingMap = ['map', 'points', 'maps'].includes(tab);
     return <div className="account-app">
-        <nav className="account-nav" aria-label="Меню приложения"><button onClick={() => { setTab('map'); window.dispatchEvent(new Event('resize')); }}>Карта</button><strong>Intaract Map</strong><span />
+        <nav className="account-nav" aria-label="Меню приложения"><button onClick={() => { setTab('map'); window.dispatchEvent(new Event('resize')); }}>Карта</button><strong>BurMap</strong><span />
             <button aria-current={tab === 'menu' ? 'page' : undefined} onClick={() => setTab('menu')}>Меню</button>
             {session.user.role === 'admin' && <button aria-current={['admin', 'users', 'server'].includes(tab) ? 'page' : undefined} onClick={() => setTab('admin')}>Админ-меню</button>}
         </nav>

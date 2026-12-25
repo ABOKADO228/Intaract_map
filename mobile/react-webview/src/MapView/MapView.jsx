@@ -159,7 +159,7 @@ export default function MapView({ authenticatedSettings, onReconnect, onMenu, re
     return <div style={{ height: '100%', position: 'relative' }}>
         <div ref={mapElRef} style={{ height: '100%' }} />
         {!assistantOpen && <>
-            <div className="map-brand"><span className="map-brand-symbol" aria-hidden="true">⌖</span><div><strong>Intaract Map</strong><small>{store.online ? 'На связи' : 'Офлайн'} · Точек: {points.length}</small></div></div>
+            <div className="map-brand"><img className="map-brand-symbol" src="./icon.svg" alt="" width="32" height="32" aria-hidden="true" /><div><strong>BurMap</strong><small>{store.online ? 'На связи' : 'Офлайн'} · Точек: {points.length}</small></div></div>
             <button className="map-menu-button" aria-label="Открыть меню" aria-haspopup="dialog" onClick={onMenu}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16" /></svg>{store.conflicts().length > 0 && <span className="menu-dot" />}</button>
             <div className="map-bottom-actions"><button disabled={!store.loaded} aria-label={mapDraft.point ? 'Продолжить черновик точки' : 'Добавить точку'} onClick={() => {
                 if (mapDraft.point) updateMapDraft({ editorOpen: true });

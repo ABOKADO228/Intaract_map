@@ -14,8 +14,8 @@ android {
         applicationId = "com.tosha.android_app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.0.11"
+        versionCode = 12
+        versionName = "0.0.12"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

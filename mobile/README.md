@@ -1,6 +1,6 @@
-# Intaract Map Mobile
+# BurMap Mobile
 
-![Intaract Map Mobile](../assets/branding/mobile.svg)
+![BurMap Mobile](../assets/branding/mobile.png)
 
 Релиз выпускается независимо по тегу `mobile-vX.Y.Z`. Версия меняется из корня командой `python scripts/release.py set-version X.Y.Z --component mobile`. [Порядок выпуска](../.github/CI.md).
 

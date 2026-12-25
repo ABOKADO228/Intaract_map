@@ -314,7 +314,7 @@ class MapApp(QMainWindow):
             super().closeEvent(event)
 
     def setup_ui(self):
-        self.setWindowTitle("Intaract Map Desktop")
+        self.setWindowTitle("BurMap")
         self.resize(1360, 860)
         self.setMinimumSize(960, 640)
         self.setStyleSheet(DESKTOP_STYLE)
@@ -337,7 +337,7 @@ class MapApp(QMainWindow):
         # This is a native app, not a website. Qt's browser UA is blocked by OSM
         # even with an application suffix, and file:// pages have no web Referer.
         profile.setHttpUserAgent(
-            "IntaractMap/0.0.3 (+https://github.com/ABOKADO228/Intaract_map; desktop native app)"
+            "BurMap/0.0.12 (+https://github.com/ABOKADO228/Intaract_map; desktop native app)"
         )
         # Start a fresh persistent HTTP cache so old HTTP-200 block images are
         # not reused. Points, saved areas and WebEngine storage stay in place.
@@ -496,7 +496,7 @@ class MapApp(QMainWindow):
         header_layout.addWidget(mark)
         brand = QVBoxLayout()
         brand.setSpacing(1)
-        name = QLabel("Intaract Map")
+        name = QLabel("BurMap")
         name.setObjectName("brandName")
         caption = QLabel("Рабочее пространство")
         caption.setObjectName("brandCaption")

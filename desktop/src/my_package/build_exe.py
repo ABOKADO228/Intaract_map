@@ -84,7 +84,7 @@ ENTRY_POINT = BASE_DIR / "Карта скважин.py"
 DEFAULT_ICON_PATH = BASE_DIR / "html_templates" / "assets" / "ico.ico"
 ICON_ENV_VAR = "PYINSTALLER_ICON_PATH"
 BUILD_MODE_ENV_VAR = "PYINSTALLER_BUILD_MODE"
-APP_NAME = "Intaract Map Desktop"
+APP_NAME = "BurMap"
 
 
 EXCLUDED_MODULES: list[str] = [

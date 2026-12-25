@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "output/release"
 ASSETS = OUT / "assets"
 COMPONENTS = ("mobile", "desktop", "server")
-PRODUCTS = {name: "Intaract Map " + name.title() for name in COMPONENTS}
-DESKTOP_NAME = "Intaract Map Desktop"
+PRODUCTS = {name: "BurMap " + name.title() for name in COMPONENTS}
+DESKTOP_NAME = "BurMap"
 SERVER_IMAGE = "ghcr.io/abokado228/intaract-map-server"
 
 
@@ -97,7 +97,7 @@ def asset_names(component, version, debug=False):
         "desktop": "windows-x64.zip",
         "server": "docker-linux-amd64.zip",
     }[component]
-    return [f"intaract-map-{component}-v{version}-{suffix}", f"intaract-map-{component}.svg"]
+    return [f"burmap-{component}-v{version}-{suffix}", f"burmap-{component}.svg"]
 
 
 def render_notes(component, version, debug=False):
@@ -108,13 +108,13 @@ def render_notes(component, version, debug=False):
     if debug and component == "mobile":
         text = text.replace(asset_names(component, version)[0], asset_names(component, version, True)[0])
         text = text.replace("— подписанный APK", "— тестовый debug APK")
-        text = text.replace("# Intaract Map Mobile v" + version, "# Intaract Map Mobile v" + version + " (debug)")
+        text = text.replace("# BurMap Mobile v" + version, "# BurMap Mobile v" + version + " (debug)")
         text += "\nЛокальная тестовая сборка подписана debug-ключом. Она не обновляет приложение с другой release-подписью.\n"
     return text
 
 
 def copy_icon(component):
-    shutil.copyfile(ROOT / f"assets/branding/{component}.svg", ASSETS / f"intaract-map-{component}.svg")
+    shutil.copyfile(ROOT / f"assets/branding/{component}.svg", ASSETS / f"burmap-{component}.svg")
 
 
 def digest(path):
@@ -132,7 +132,7 @@ def verify_zip(path):
 
 
 def package_server(version):
-    bundle_name = f"intaract-map-server-v{version}"
+    bundle_name = f"burmap-server-v{version}"
     compose = (ROOT / "server/compose.deploy.yaml").read_text("utf-8")
     compose = compose.replace(f"{SERVER_IMAGE}:latest", f"{SERVER_IMAGE}:{version}")
     example = (ROOT / "server/.env.example").read_text("utf-8")
@@ -152,7 +152,7 @@ def package_desktop(version):
     directory = ROOT / "desktop/output" / DESKTOP_NAME
     if not (directory / (DESKTOP_NAME + ".exe")).is_file():
         raise ValueError("Build the onedir desktop app first")
-    prefix = f"Intaract-Map-Desktop-v{version}/"
+    prefix = f"BurMap-Desktop-v{version}/"
     path = ASSETS / asset_names("desktop", version)[0]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
         for source in sorted(directory.rglob("*")):
@@ -160,8 +160,8 @@ def package_desktop(version):
             if source.is_file() and "data" not in relative.parts and source.suffix not in {".log", ".tmp"}:
                 archive.write(source, prefix + relative.as_posix())
         archive.writestr(prefix + "README.txt", (
-            f"Intaract Map Desktop v{version} — Windows x64\n\n"
-            "Распакуйте ВСЮ папку и запустите «Intaract Map Desktop.exe». Python не нужен.\n"
+            f"BurMap Desktop v{version} — Windows x64\n\n"
+            "Распакуйте ВСЮ папку и запустите «BurMap.exe». Python не нужен.\n"
             "Сохраняйте _internal и остальные файлы рядом с EXE.\n"
             "На экране входа укажите адрес сервера, логин и пароль пользователя.\n"
             "Для входа по паролю сервера выберите «Администратор».\n"

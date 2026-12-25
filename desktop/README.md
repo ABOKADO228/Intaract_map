@@ -1,6 +1,6 @@
-# Intaract Map Desktop
+# BurMap Desktop
 
-![Intaract Map Desktop](../assets/branding/desktop.svg)
+![BurMap Desktop](../assets/branding/desktop.png)
 
 Релиз выпускается независимо по тегу `desktop-vX.Y.Z`. Версия меняется из корня командой `python scripts/release.py set-version X.Y.Z --component desktop`. [Порядок выпуска](../.github/CI.md).
 
@@ -107,9 +107,9 @@ ZIP не требует внешних программ. Для чтения RAR
 ..\.venv\Scripts\python.exe -B src\my_package\build_exe.py
 ```
 
-Результат: `output/Intaract Map Desktop.exe`. Перенесите EXE на целевой компьютер, задайте `MAP_API_URL`/`MAP_SERVER_PASSWORD` и запустите из доступной для записи папки. Рядом с EXE создаются локальная рабочая копия и карты в `data/`; старые БД и пользовательские данные не встраиваются в сборку. Подключение нового компьютера к тому же серверу не требует копирования `data/`.
+Результат: `output/BurMap.exe`. Перенесите EXE на целевой компьютер, задайте `MAP_API_URL`/`MAP_SERVER_PASSWORD` и запустите из доступной для записи папки. Рядом с EXE создаются локальная рабочая копия и карты в `data/`; старые БД и пользовательские данные не встраиваются в сборку. Подключение нового компьютера к тому же серверу не требует копирования `data/`.
 
-Для сборки в папку задайте `$env:PYINSTALLER_BUILD_MODE = 'onedir'` перед запуском сборщика; результат находится в `output/Intaract Map Desktop/`.
+Для сборки в папку задайте `$env:PYINSTALLER_BUILD_MODE = 'onedir'` перед запуском сборщика; результат находится в `output/BurMap/`.
 
 ## Тесты
 
@@ -136,7 +136,7 @@ node --check src\my_package\html_templates\assets\js\form.js
 - `tests/` — Python-тесты и JavaScript smoke-тест.
 - `output/` — результаты сборки и файловый кэш EXE; не включаются в Git.
 
-При обновлении прежнего приложения сохраняйте папку `data/` рядом с новым `Intaract Map Desktop.exe`. Обновите старый ярлык; данные и формат настроек сохранены.
+При обновлении прежнего приложения сохраняйте папку `data/` рядом с новым `BurMap.exe`. Обновите старый ярлык; данные и формат настроек сохранены.
 
 ## Меню и управление
 

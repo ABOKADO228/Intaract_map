@@ -22,7 +22,7 @@ class ReleaseGatesTest(unittest.TestCase):
             with patch.object(release, "ASSETS", output):
                 release.package_server("0.1.0")
             with zipfile.ZipFile(output / release.asset_names("server", "0.1.0")[0]) as archive:
-                prefix = "intaract-map-server-v0.1.0/"
+                prefix = "burmap-server-v0.1.0/"
                 self.assertEqual(set(archive.namelist()), {prefix + name for name in
                     ["compose.yaml", ".env.example", "Caddyfile", "README.md", "icon.svg"]})
                 for name in ["compose.yaml", ".env.example"]:
@@ -148,7 +148,7 @@ class ReleaseGatesTest(unittest.TestCase):
             with patch.object(release, "ROOT", root), patch.object(release, "ASSETS", output):
                 build(); release.package_android("0.1.0", True)
                 self.assertTrue((output / release.asset_names("mobile", "0.1.0", True)[0]).is_file())
-                self.assertEqual((output / "intaract-map-mobile.svg").read_bytes(), b"mobile icon")
+                self.assertEqual((output / "burmap-mobile.svg").read_bytes(), b"mobile icon")
                 build("assets/web/index.html")
                 with self.assertRaisesRegex(ValueError, "React"):
                     release.package_android("0.1.0", True)

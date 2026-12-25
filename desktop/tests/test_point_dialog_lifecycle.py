@@ -84,7 +84,7 @@ class PointDialogLifecycleTest(unittest.TestCase):
     def test_map_profile_identifies_native_app_and_preserves_web_storage(self):
         profile = self.window.map_view.page().profile()
         agent = profile.setHttpUserAgent.call_args.args[0]
-        self.assertTrue(agent.startswith("IntaractMap/"))
+        self.assertTrue(agent.startswith("BurMap/"))
         self.assertIn("https://github.com/ABOKADO228/Intaract_map", agent)
         self.assertNotIn("Mozilla", agent)
         self.assertNotIn("QtWebEngine", agent)

@@ -4,9 +4,9 @@ Mobile, Desktop и Server имеют отдельные версии, workflows 
 
 | Продукт | Workflow | Источник версии | Тег | Установочный файл |
 | --- | --- | --- | --- | --- |
-| Intaract Map Mobile | [Mobile CI and Release](workflows/release-mobile.yml) | `mobile/android-app/app/build.gradle.kts` | `mobile-vX.Y.Z` | `intaract-map-mobile-vX.Y.Z-android.apk` |
-| Intaract Map Desktop | [Desktop CI and Release](workflows/release-desktop.yml) | `desktop/version.json` | `desktop-vX.Y.Z` | `intaract-map-desktop-vX.Y.Z-windows-x64.zip` |
-| Intaract Map Server | [Server CI and Release](workflows/release-server.yml) | `server/Cargo.toml` и `Cargo.lock` | `server-vX.Y.Z` | `intaract-map-server-vX.Y.Z-docker-linux-amd64.zip` |
+| BurMap Mobile | [Mobile CI and Release](workflows/release-mobile.yml) | `mobile/android-app/app/build.gradle.kts` | `mobile-vX.Y.Z` | `burmap-mobile-vX.Y.Z-android.apk` |
+| BurMap Desktop | [Desktop CI and Release](workflows/release-desktop.yml) | `desktop/version.json` | `desktop-vX.Y.Z` | `burmap-desktop-vX.Y.Z-windows-x64.zip` |
+| BurMap Server | [Server CI and Release](workflows/release-server.yml) | `server/Cargo.toml` и `Cargo.lock` | `server-vX.Y.Z` | `burmap-server-vX.Y.Z-docker-linux-amd64.zip` |
 
 Каждый релиз содержит свою сборку, SVG-иконку и `SHA256SUMS.txt`. Версии компонентов могут различаться; API сохранён. Исторический общий `v0.0.1` остаётся доступен, его тег не переносится. Новые общие теги `vX.Y.Z` больше не запускают выпуск.
 
@@ -61,4 +61,4 @@ python scripts/release.py checksums --component mobile --debug
 
 Для обновления используйте тот же ключ, которым подписана установленная версия. Идентификатор Android `com.tosha.android_app` сохранён. Workflow восстанавливает ключ во временную папку runner и удаляет после сборки; PR ключ не получает. Для публикации используется встроенный `GITHUB_TOKEN` с `contents: write`.
 
-При обновлении Desktop сохраняйте каталог `data/` рядом с новым `Intaract Map Desktop.exe` и обновите ярлык. При обновлении Server сохраняйте `.env`, имя Compose-проекта и volume PostgreSQL. Установка на физическом телефоне и развёртывание сервера остаются отдельными действиями.
+При обновлении Desktop сохраняйте каталог `data/` рядом с новым `BurMap.exe` и обновите ярлык. При обновлении Server сохраняйте `.env`, имя Compose-проекта и volume PostgreSQL. Установка на физическом телефоне и развёртывание сервера остаются отдельными действиями.

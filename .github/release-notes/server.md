@@ -1,13 +1,13 @@
-# Intaract Map Server v@VERSION@
+# BurMap Server v@VERSION@
 
-![Server](https://raw.githubusercontent.com/@REPOSITORY@/@TAG@/assets/branding/server.svg)
+![Server](https://raw.githubusercontent.com/@REPOSITORY@/@TAG@/assets/branding/server.png)
 
 Сервер данных для ПК и Android. Приложения Mobile и Desktop выпускаются независимо.
 
 Этот релиз запускает API, PostgreSQL 18 и Caddy одной командой. Образы скачиваются из registry; Caddy получает и продлевает публичный HTTPS-сертификат для IP без домена. API и PostgreSQL доступны только внутри Docker-сети. БД, сертификаты и ACME-аккаунт хранятся в постоянных томах.
 
-- `intaract-map-server-v@VERSION@-docker-linux-amd64.zip` — конфигурация Docker для Linux x86-64: Compose, Caddyfile, пример `.env`, инструкция и иконка.
-- `intaract-map-server.svg` — иконка сервиса.
+- `burmap-server-v@VERSION@-docker-linux-amd64.zip` — конфигурация Docker для Linux x86-64: Compose, Caddyfile, пример `.env`, инструкция и иконка.
+- `burmap-server.svg` — иконка сервиса.
 - `SHA256SUMS.txt` — контрольные суммы файлов релиза.
 
 На машине нужны Docker с Linux containers, Compose v2, постоянный белый IPv4 и доступные извне 80/tcp и 443/tcp. За роутером нужен проброс этих портов; CGNAT не подходит. 443/udp используется для HTTP/3. Домен, сборка, Rust и `docker load` не требуются.

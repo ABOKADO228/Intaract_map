@@ -6,7 +6,7 @@
 Скрипт:
 * ставит зависимости из requirements.txt (включая PyInstaller),
 * запускает существующий build_exe.py,
-* по умолчанию собирает один файл output/Intaract Map Desktop.exe.
+* по умолчанию собирает один файл output/BurMap.exe.
   Для старого режима папки задайте PYINSTALLER_BUILD_MODE=onedir.
 """
 
@@ -23,10 +23,10 @@ from typing import Iterable
 BASE_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = BASE_DIR.parent
 OUTPUT_DIR = PROJECT_ROOT.parent / "output"
-DIST_DIR = OUTPUT_DIR / "Intaract Map Desktop"
-ONEFILE_EXE = OUTPUT_DIR / "Intaract Map Desktop.exe"
+DIST_DIR = OUTPUT_DIR / "BurMap"
+ONEFILE_EXE = OUTPUT_DIR / "BurMap.exe"
 REQUIREMENTS_FILE = BASE_DIR / "requirements.txt"
-WARN_DIR = OUTPUT_DIR / "build" / "Intaract Map Desktop"
+WARN_DIR = OUTPUT_DIR / "build" / "BurMap"
 
 
 @dataclass
@@ -131,7 +131,7 @@ def verify_build_outputs() -> list[CheckResult]:
     checks: list[CheckResult] = []
     onefile_mode = ONEFILE_EXE.exists()
 
-    exe_path = ONEFILE_EXE if onefile_mode else DIST_DIR / "Intaract Map Desktop.exe"
+    exe_path = ONEFILE_EXE if onefile_mode else DIST_DIR / "BurMap.exe"
     checks.append(
         CheckResult(
             name="EXE создан",
