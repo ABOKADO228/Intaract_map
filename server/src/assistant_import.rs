@@ -374,11 +374,7 @@ pub(crate) async fn preview(
             }
         }
     }
-    let region = if ai.geocoder().is_enabled() {
-        crate::geocoder::MapRegion::from_points(&existing_points)
-    } else {
-        None
-    };
+    let region = crate::geocoder::MapRegion::from_points(&existing_points);
 
     // Separate already-attached or duplicate CAR files from new ones before calling AI.
     let mut seen_car_hashes: HashSet<String> = HashSet::new();
@@ -493,6 +489,23 @@ pub(crate) async fn preview(
         if let Some((answer, extracted)) = ai_results.remove(path) {
             for mut p in extracted {
                 let mut issues = vec![];
+                // Guard against LLM-hallucinated coordinates outside SPb/LO when neither the CAR summary
+                // nor the user's prompt contained those coordinates.
+                if ai.geocoder().is_enabled()
+                    && let (Some(lat_v), Some(lng_v)) = (p["lat"].as_f64(), p["lng"].as_f64())
+                    && !region.contains(lat_v, lng_v)
+                {
+                    let summary_text = summaries
+                        .get(path)
+                        .map(|s| s.content.as_str())
+                        .unwrap_or("");
+                    if !crate::geocoder::prompt_mentions_coords(summary_text, lat_v, lng_v)
+                        && !crate::geocoder::prompt_mentions_coords(&input.prompt, lat_v, lng_v)
+                    {
+                        p["lat"] = Value::Null;
+                        p["lng"] = Value::Null;
+                    }
+                }
                 if p["lat"].as_f64().is_none() || p["lng"].as_f64().is_none() {
                     let mut geocoded = None;
                     if ai.geocoder().is_enabled() {
@@ -506,7 +519,7 @@ pub(crate) async fn preview(
                                 geocoded = cached.clone();
                             } else if geocode_lookups < 50 {
                                 geocode_lookups += 1;
-                                let outcome = ai.geocoder().lookup(&queries, region.as_ref()).await;
+                                let outcome = ai.geocoder().lookup(&queries, Some(&region)).await;
                                 geocode_cache.insert(cache_key, outcome.clone());
                                 geocoded = outcome;
                             }
@@ -517,7 +530,9 @@ pub(crate) async fn preview(
                         p["lng"] = json!(outcome.best.lng);
                         issues.push(outcome.review_note());
                     } else {
-                        issues.push(format!("Не найдены полные координаты WGS84. {answer}"));
+                        issues.push(format!(
+                            "Не найдены координаты в Санкт-Петербурге и Ленинградской области. {answer}"
+                        ));
                     }
                 }
                 p["name"] = json!(crate::assistant::clean_settlement_name(p["name"].as_str()));

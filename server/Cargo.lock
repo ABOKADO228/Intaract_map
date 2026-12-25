@@ -1062,7 +1062,7 @@ dependencies = [
 
 [[package]]
 name = "intaract-map-server"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "argon2",
  "axum",

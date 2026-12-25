@@ -896,3 +896,136 @@ async fn recursive_car_archive_auto_attaches_missing_skips_already_attached_and_
     assert_eq!(report2["updated_points"], 0);
     assert_eq!(report2["skipped"], 3);
 }
+
+#[tokio::test]
+async fn ai_rejects_hallucinated_out_of_lo_coords_and_never_places_settlements_outside_lo() {
+    use axum::routing::get;
+    let mut options = ConnectOptions::new("sqlite::memory:");
+    options.max_connections(1).sqlx_logging(false);
+    let db = Database::connect(options).await.unwrap();
+    crate::migrate(&db).await.unwrap();
+
+    let mock = Router::new()
+        .route(
+            "/chat/completions",
+            post(|Json(body): Json<Value>| async move {
+                let user: Value = serde_json::from_str(
+                    body["messages"]
+                        .as_array()
+                        .unwrap()
+                        .last()
+                        .unwrap()["content"]
+                        .as_str()
+                        .unwrap(),
+                )
+                .unwrap();
+                let prompt = user["prompt"].as_str().unwrap_or("");
+                let content = if prompt.contains("Несуществующий") {
+                    // Hallucinated Mogilev, Belarus coordinates
+                    json!({
+                        "answer": "Предлагаю добавить точку.",
+                        "points": [{"name": "Несуществующий", "lat": 53.90, "lng": 30.33, "deep": "171.96"}]
+                    })
+                } else {
+                    // Hallucinated Mogilev, Belarus coordinates for Надежда (which DOES exist in LO)
+                    json!({
+                        "answer": "Предлагаю добавить скважину.",
+                        "points": [{"name": "Надежда", "lat": 53.90, "lng": 30.33, "deep": "171.96"}]
+                    })
+                };
+                Json(json!({"choices":[{"finish_reason":"stop","message":{"content":content.to_string()}}]}))
+            }),
+        )
+        .route(
+            "/search",
+            get(|axum::extract::Query(params): axum::extract::Query<std::collections::HashMap<String, String>>| async move {
+                let q = params.get("q").map(String::as_str).unwrap_or("");
+                if q.contains("Надежда") {
+                    Json(json!([
+                        {
+                            "lat": "53.900000",
+                            "lon": "30.330000",
+                            "category": "place",
+                            "display_name": "Надежда, Могилёвская область, Беларусь",
+                            "address": { "country_code": "by", "state": "Могилёвская область" }
+                        },
+                        {
+                            "lat": "59.821100",
+                            "lon": "30.614200",
+                            "category": "landuse",
+                            "display_name": "СНТ Надежда, Всеволожский район, Ленинградская область, Россия",
+                            "address": { "country_code": "ru", "state": "Ленинградская область" }
+                        }
+                    ]))
+                } else {
+                    Json(json!([
+                        {
+                            "lat": "53.900000",
+                            "lon": "30.330000",
+                            "category": "place",
+                            "display_name": "Несуществующий, Могилёвская область, Беларусь",
+                            "address": { "country_code": "by", "state": "Могилёвская область" }
+                        }
+                    ]))
+                }
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, mock).await.unwrap();
+    });
+
+    let app = crate::app::router_with_assistant(
+        AppState {
+            db,
+            token: Some("test-password".into()),
+        },
+        Arc::new(crate::assistant::Assistant::for_test_with_geocoder(
+            format!("http://{addr}"),
+            crate::geocoder::Geocoder::for_test(format!("http://{addr}/search")),
+        )),
+    );
+
+    // 1. Hallucinated Belarus coords get discarded and re-geocoded strictly inside LO.
+    let (status, bytes) = call(
+        &app,
+        "POST",
+        "/ai/chat",
+        json!({"prompt": "Добавь скважину Надежда глубина 171.96", "mode": "create", "api_key": "test-key", "model": "test-model"}),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let chat = value(&bytes);
+    assert_eq!(chat["points"].as_array().unwrap().len(), 1);
+    assert_eq!(chat["points"][0]["lat"], 59.8211);
+    assert_eq!(chat["points"][0]["lng"], 30.6142);
+
+    // 2. If only Belarus hit exists, NO point is proposed at all.
+    let (status2, bytes2) = call(
+        &app,
+        "POST",
+        "/ai/chat",
+        json!({"prompt": "Добавь скважину Несуществующий глубина 171.96", "mode": "create", "api_key": "test-key", "model": "test-model"}),
+    )
+    .await;
+    assert_eq!(
+        status2,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes2)
+    );
+    let chat2 = value(&bytes2);
+    assert!(chat2["points"].as_array().unwrap().is_empty());
+    assert!(
+        chat2["answer"]
+            .as_str()
+            .unwrap()
+            .contains("Ленинградской области")
+    );
+}

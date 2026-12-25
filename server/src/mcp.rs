@@ -520,7 +520,7 @@ fn read_tool_specs() -> Vec<Value> {
         }),
         json!({
             "name": "geocode_place",
-            "description": "Определить приблизительные координаты WGS84 (широта и долгота) по названию населённого пункта или адреса через OpenStreetMap Nominatim с приоритетом региона текущей карты.",
+            "description": "Определить приблизительные координаты WGS84 (широта и долгота) по названию населённого пункта или СНТ через OpenStreetMap Nominatim строго в пределах Санкт-Петербурга и Ленинградской области (ЛО).",
             "annotations": { "readOnlyHint": true, "idempotentHint": true },
             "inputSchema": {
                 "type": "object",
@@ -565,7 +565,7 @@ fn mcp_write_tool_specs() -> Vec<Value> {
     vec![
         json!({
             "name": "create_point",
-            "description": "Создать новую точку скважины на карте. Если lat/lng не указаны, но задано name с населённым пунктом, сервер попробует определить координаты автоматически.",
+            "description": "Создать новую точку скважины на карте. Если lat/lng не указаны, но задано name с населённым пунктом, сервер найдёт координаты строго в пределах Санкт-Петербурга и Ленинградской области (ЛО).",
             "annotations": { "readOnlyHint": false, "destructiveHint": false },
             "inputSchema": {
                 "type": "object",
@@ -706,6 +706,7 @@ pub(crate) async fn run_chat_tool(
     db: &DatabaseConnection,
     geocoder: &Geocoder,
     mode: &str,
+    user_prompt: &str,
     name: &str,
     args: &Value,
     session: &mut ChatToolSession,
@@ -738,7 +739,7 @@ pub(crate) async fn run_chat_tool(
                     "В режиме «Анализ» добавление точек отключено. Переключите режим на «Добавить точки».",
                 ))
             } else {
-                stage_create_point(db, geocoder, args, session).await
+                stage_create_point(db, geocoder, user_prompt, args, session).await
             }
         }
         "propose_update_point" => {
@@ -870,7 +871,7 @@ async fn tool_list_points(db: &DatabaseConnection, args: &Value) -> Result<Value
                 return false;
             }
             if let Some(want_att) = has_attachments
-                && (!p.file_names.is_empty()) != want_att
+                && p.file_names.is_empty() == want_att
             {
                 return false;
             }
@@ -1235,11 +1236,11 @@ async fn tool_geocode_place(
             queries.push(extra);
         }
     }
-    let Some(outcome) = geocoder.lookup(&queries, region.as_ref()).await else {
+    let Some(outcome) = geocoder.lookup(&queries, Some(&region)).await else {
         return Ok(json!({
             "found": false,
             "query": query,
-            "message": format!("Населённый пункт «{query}» не найден в OpenStreetMap.")
+            "message": format!("Населённый пункт «{query}» не найден в Санкт-Петербурге и Ленинградской области. Уточните район ЛО или укажите координаты вручную.")
         }));
     };
     Ok(json!({
@@ -1385,6 +1386,7 @@ async fn build_point_from_args(
     db: &DatabaseConnection,
     geocoder: &Geocoder,
     args: &Value,
+    user_prompt: Option<&str>,
 ) -> Result<(Point, Option<String>)> {
     let mut lat = args.get("lat").and_then(Value::as_f64);
     let mut lng = args.get("lng").and_then(Value::as_f64);
@@ -1404,6 +1406,20 @@ async fn build_point_from_args(
         .unwrap_or_else(|| "#4361ee".into());
 
     let mut geocode_note = None;
+    let existing = load_all_points(db).await?;
+    let region = MapRegion::from_points(&existing);
+
+    // If the LLM hallucinated coordinates outside SPb/LO when the user didn't provide them,
+    // discard them and geocode strictly within SPb/LO instead.
+    if let (Some(prompt), Some(lat_v), Some(lng_v)) = (user_prompt, lat, lng)
+        && geocoder.is_enabled()
+        && !region.contains(lat_v, lng_v)
+        && !crate::geocoder::prompt_mentions_coords(prompt, lat_v, lng_v)
+    {
+        lat = None;
+        lng = None;
+    }
+
     if lat.is_none() || lng.is_none() {
         if !geocoder.is_enabled() {
             return Err(bad("Укажите числовые координаты lat и lng."));
@@ -1414,13 +1430,11 @@ async fn build_point_from_args(
                 "Укажите координаты lat/lng или название населённого пункта в name.",
             ));
         }
-        let existing = load_all_points(db).await?;
-        let region = MapRegion::from_points(&existing);
         let outcome = geocoder
-            .lookup(&queries, region.as_ref())
+            .lookup(&queries, Some(&region))
             .await
             .ok_or_else(|| {
-                bad("Не удалось определить координаты по названию — укажите lat и lng вручную.")
+                bad("Населённый пункт не найден в Санкт-Петербурге и Ленинградской области — уточните район ЛО или укажите координаты вручную.")
             })?;
         lat = Some(outcome.best.lat);
         lng = Some(outcome.best.lng);
@@ -1562,13 +1576,14 @@ fn describe_patch(name: &str, patch: &PointPatch) -> String {
 async fn stage_create_point(
     db: &DatabaseConnection,
     geocoder: &Geocoder,
+    user_prompt: &str,
     args: &Value,
     session: &mut ChatToolSession,
 ) -> Result<Value> {
     if session.actions.len() >= MAX_ACTIONS {
         return Err(bad("Достигнут лимит 100 предложений за один запрос."));
     }
-    let (pt, geocode_note) = build_point_from_args(db, geocoder, args).await?;
+    let (pt, geocode_note) = build_point_from_args(db, geocoder, args, Some(user_prompt)).await?;
     let label = pt.name.as_deref().unwrap_or("Без названия");
     let summary = format!("Добавить «{label}» ({:.6}, {:.6})", pt.lat, pt.lng);
     if let Some(note) = geocode_note.clone() {
@@ -1712,7 +1727,7 @@ async fn tool_create_point_direct(
     geocoder: &Geocoder,
     args: &Value,
 ) -> Result<Value> {
-    let (pt, geocode_note) = build_point_from_args(db, geocoder, args).await?;
+    let (pt, geocode_note) = build_point_from_args(db, geocoder, args, None).await?;
     let result = apply_chat_actions(
         db,
         vec![ChatAction::Create {
