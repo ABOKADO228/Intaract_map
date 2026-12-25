@@ -576,7 +576,7 @@ fn mcp_write_tool_specs() -> Vec<Value> {
                     "deep": { "type": "string", "description": "Глубина скважины" },
                     "filters": { "type": "string", "description": "Интервалы фильтров" },
                     "debit": { "type": "string", "description": "Дебит скважины" },
-                    "comments": { "type": "string", "description": "Комментарии / примечания" },
+                    "comments": { "type": "string", "description": "Краткий комментарий: лаконично «Посёлок <название>» (без длинных пояснений)" },
                     "color": { "type": "string", "description": "HEX-цвет маркера, например #4361ee" }
                 }
             }
@@ -647,7 +647,7 @@ fn chat_propose_tool_specs() -> Vec<Value> {
                     "deep": { "type": "string", "description": "Глубина скважины" },
                     "filters": { "type": "string", "description": "Интервалы фильтров" },
                     "debit": { "type": "string", "description": "Дебит скважины" },
-                    "comments": { "type": "string", "description": "Комментарии" },
+                    "comments": { "type": "string", "description": "Краткий комментарий: лаконично «Посёлок <название>» (без длинных пояснений)" },
                     "color": { "type": "string", "description": "HEX-цвет маркера (по умолчанию #4361ee)" }
                 }
             }
@@ -1426,6 +1426,8 @@ async fn build_point_from_args(
         lng = Some(outcome.best.lng);
         geocode_note = Some(outcome.review_note());
     }
+
+    let comments = crate::assistant::concise_ai_comment(comments.as_deref(), name.as_deref(), None);
 
     let mut pt = Point {
         id: uuid::Uuid::new_v4().to_string(),
